@@ -401,6 +401,7 @@ void swift::performWholeModuleTypeChecking(SourceFile &SF) {
   switch (SF.Kind) {
   case SourceFileKind::DefaultArgument:
   case SourceFileKind::Library:
+  case SourceFileKind::SourceInterface:
   case SourceFileKind::Main:
   case SourceFileKind::MacroExpansion:
   case SourceFileKind::SyntheticMacro:
@@ -429,6 +430,7 @@ void swift::loadDerivativeConfigurations(SourceFile &SF) {
   switch (SF.Kind) {
   case SourceFileKind::DefaultArgument:
   case SourceFileKind::Library:
+  case SourceFileKind::SourceInterface:
   case SourceFileKind::MacroExpansion:
   case SourceFileKind::Main:
   case SourceFileKind::SyntheticMacro: {
