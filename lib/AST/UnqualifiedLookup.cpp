@@ -15,6 +15,7 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "HermeticLookup.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/DebuggerClient.h"
 #include "swift/AST/ImportCache.h"
@@ -837,6 +838,7 @@ bool ASTScopeDeclConsumerForUnqualifiedLookup::lookInMembers(
 LookupResult
 UnqualifiedLookupRequest::evaluate(Evaluator &evaluator,
                                    UnqualifiedLookupDescriptor desc) const {
+  hermetic::checkUnqualifiedLookup(desc.Name.getBaseName(), desc.DC, desc.Loc);
   SmallVector<LookupResultEntry, 4> results;
   size_t indexOfFirstOuterResult = 0;
   UnqualifiedLookupFactory factory(desc.Name, desc.DC, desc.Loc, desc.Options,

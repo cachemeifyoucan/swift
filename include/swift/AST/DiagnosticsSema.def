@@ -1213,6 +1213,9 @@ ERROR(nonexistent_power_operator,none,
       "no operator '**' is defined; did you mean 'pow(_:_:)'?",
       ())
 
+ERROR(hermetic_lookup_excluded,none,
+      "lookup of '%0'%select{| in '%2'}1 can find declarations this hermetic "
+      "compilation left out", (StringRef, bool, StringRef))
 ERROR(cannot_find_in_scope,none,
       "cannot %select{find|find operator}1 %0 in scope", (DeclNameRef, bool))
 ERROR(cannot_find_in_scope_corrected,none,
