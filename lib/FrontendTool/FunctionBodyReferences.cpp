@@ -22,9 +22,9 @@
 // Type checking doesn't record everything a body's code depends on: SILGen
 // also depends on the layout of the types the body handles (the convention
 // `self` is passed with, the stored properties an initializer initializes,
-// whether a class is final). So when SIL is generated, the nominal types of
-// this module that each body's SIL uses are written as `layout` references
-// too.
+// whether a class is final). So when SIL is generated, the nominal types that
+// each body's SIL uses, of this module and of imported modules that aren't
+// resilient, are written as `layout` references too.
 //
 //===----------------------------------------------------------------------===//
 
@@ -336,11 +336,17 @@ void swift::collectFunctionBodySILReferencesIfNeeded(CompilerInstance &Instance,
     if (!owner)
       continue;
     auto &types = collected[owner];
+    // Types of this module, and of imported modules whose layout code can
+    // depend on: not resilient ones, whose values are handled through their
+    // metadata.
     auto addType = [&](SILType type) {
       type.getASTType().visit([&](Type t) {
-        if (auto *nominal = t->getAnyNominal())
-          if (nominal->getParentModule() == mainModule)
-            types.insert(nominal);
+        auto *nominal = t->getAnyNominal();
+        if (!nominal)
+          return;
+        auto *module = nominal->getParentModule();
+        if (module == mainModule || !module->isResilient())
+          types.insert(nominal);
       });
     };
     for (auto &block : F) {
