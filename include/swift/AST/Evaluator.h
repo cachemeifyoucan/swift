@@ -216,6 +216,16 @@ public:
     return recorder.enumerateReferencesInFile(SF, f);
   }
 
+  /// Enumerates the references recorded while evaluating \p req, including
+  /// those of the requests it evaluated or replayed, if \p req is cached.
+  template <typename Request>
+  void enumerateReferencesForRequest(
+      const Request &req,
+      evaluator::DependencyRecorder::ReferenceEnumerator f) {
+    ASSERT(recorder.isRecordingEnabled() && "Dep recording should be enabled");
+    recorder.enumerateReferencesForRequest(req, f);
+  }
+
   /// Retrieve the result produced by evaluating a request that can
   /// be cached.
   template<typename Request, typename Fn,

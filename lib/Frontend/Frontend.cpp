@@ -341,11 +341,12 @@ void CompilerInstance::recordPrimaryInputBuffer(unsigned BufID) {
 
 static bool shouldEnableRequestReferenceTracking(const CompilerInstance &CI) {
   // Enable request reference dependency tracking when we're either writing
-  // dependencies for incremental mode, verifying dependencies, or collecting
-  // stats.
+  // dependencies for incremental mode, verifying dependencies, dumping the
+  // references of function bodies, or collecting stats.
   auto &opts = CI.getInvocation().getFrontendOptions();
   return opts.InputsAndOutputs.hasReferenceDependenciesFilePath() ||
          opts.EnableIncrementalDependencyVerifier ||
+         !opts.FunctionBodyReferencesPath.empty() ||
          !opts.StatsOutputDir.empty();
 }
 

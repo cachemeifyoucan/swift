@@ -62,6 +62,9 @@ bool ArgsToFrontendOptionsConverter::convert(
   if (const Arg *A = Args.getLastArg(OPT_group_info_path)) {
     Opts.GroupInfoPath = A->getValue();
   }
+  if (const Arg *A = Args.getLastArg(OPT_dump_function_body_references)) {
+    Opts.FunctionBodyReferencesPath = A->getValue();
+  }
   if (const Arg *A = Args.getLastArg(OPT_index_store_path)) {
     Opts.IndexStorePath = A->getValue();
   }

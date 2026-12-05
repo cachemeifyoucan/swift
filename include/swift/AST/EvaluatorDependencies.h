@@ -142,7 +142,25 @@ public:
   /// of callers to ensure they are order-invariant or are sorting the result.
   void enumerateReferencesInFile(const SourceFile *SF,
                                  ReferenceEnumerator f) const ;
+
+  /// Enumerates the references recorded while evaluating \p req, including
+  /// those of the requests it evaluated or replayed, if \p req is cached.
+  ///
+  /// The order of enumeration is completely undefined.
+  template <typename Request>
+  void enumerateReferencesForRequest(const Request &req,
+                                     ReferenceEnumerator f);
 };
+
+template <typename Request>
+void evaluator::DependencyRecorder::enumerateReferencesForRequest(
+    const Request &req, ReferenceEnumerator f) {
+  auto found = requestReferences.find_as<Request>(req);
+  if (found == requestReferences.end<Request>())
+    return;
+  for (const auto &ref : found->second)
+    f(ref);
+}
 
 template<typename Request>
 void evaluator::DependencyRecorder::beginRequest() {

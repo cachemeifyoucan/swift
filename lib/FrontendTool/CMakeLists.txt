@@ -1,6 +1,7 @@
 
 add_swift_host_library(swiftFrontendTool STATIC
   FrontendTool.cpp
+  FunctionBodyReferences.cpp
   ImportedModules.cpp
   LoadedModuleTrace.cpp
   TBD.cpp)
