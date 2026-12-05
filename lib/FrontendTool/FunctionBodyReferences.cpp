@@ -45,6 +45,7 @@
 #include "swift/SIL/SILModule.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
+#include <mutex>
 
 using namespace swift;
 
@@ -52,16 +53,40 @@ namespace {
 
 using Reference = evaluator::DependencyCollector::Reference;
 
-/// The nominal types of the main module that each function's SIL uses,
-/// collected after SILGen, by the function whose body the SIL is from.
-llvm::DenseMap<const AbstractFunctionDecl *,
-               llvm::SetVector<const NominalTypeDecl *>> &
-layoutReferences() {
-  static llvm::DenseMap<const AbstractFunctionDecl *,
-                        llvm::SetVector<const NominalTypeDecl *>>
-      references;
-  return references;
-}
+/// The nominal types of the main module that each function's SIL uses, by
+/// the function whose body the SIL is from.
+using LayoutReferences =
+    llvm::DenseMap<const AbstractFunctionDecl *,
+                   llvm::SetVector<const NominalTypeDecl *>>;
+
+/// The layout references collected after SILGen, per ASTContext until they
+/// are written: several compiler instances can run in one process.
+struct PendingLayoutReferences {
+  std::mutex mutex;
+  llvm::DenseMap<const ASTContext *, LayoutReferences> byContext;
+
+  static PendingLayoutReferences &get() {
+    static PendingLayoutReferences pending;
+    return pending;
+  }
+
+  void add(const ASTContext &ctx, LayoutReferences &&references) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto &existing = byContext[&ctx];
+    for (auto &entry : references)
+      existing[entry.first].insert(entry.second.begin(), entry.second.end());
+  }
+
+  LayoutReferences take(const ASTContext &ctx) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto found = byContext.find(&ctx);
+    if (found == byContext.end())
+      return LayoutReferences();
+    LayoutReferences references = std::move(found->second);
+    byContext.erase(found);
+    return references;
+  }
+};
 
 /// The function declaration whose body \p DC is in: the outermost function
 /// that isn't local.
@@ -82,10 +107,12 @@ class FunctionBodyReferenceDumper {
   SourceManager &SM;
   llvm::json::OStream &J;
   Mangle::ASTMangler Mangler;
+  const LayoutReferences &Layout;
 
 public:
-  FunctionBodyReferenceDumper(ASTContext &ctx, llvm::json::OStream &j)
-      : Ctx(ctx), SM(ctx.SourceMgr), J(j), Mangler(ctx) {}
+  FunctionBodyReferenceDumper(ASTContext &ctx, llvm::json::OStream &j,
+                              const LayoutReferences &layout)
+      : Ctx(ctx), SM(ctx.SourceMgr), J(j), Mangler(ctx), Layout(layout) {}
 
   /// Writes the units of \p SF, the functions and accessors that were
   /// written in its buffer.
@@ -271,8 +298,8 @@ private:
           writeReference(references[entry.second]);
 
         // The types the body's SIL uses, if SIL was generated.
-        auto found = layoutReferences().find(AFD);
-        if (found == layoutReferences().end())
+        auto found = Layout.find(AFD);
+        if (found == Layout.end())
           return;
         SmallVector<std::pair<std::string, const NominalTypeDecl *>, 8> types;
         for (auto *nominal : found->second)
@@ -301,13 +328,14 @@ void swift::collectFunctionBodySILReferencesIfNeeded(CompilerInstance &Instance,
     return;
 
   ModuleDecl *mainModule = Instance.getMainModule();
+  LayoutReferences collected;
   for (SILFunction &F : SM) {
     if (F.isExternalDeclaration())
       continue;
     auto *owner = owningFunction(F.getDeclContext());
     if (!owner)
       continue;
-    auto &types = layoutReferences()[owner];
+    auto &types = collected[owner];
     auto addType = [&](SILType type) {
       type.getASTType().visit([&](Type t) {
         if (auto *nominal = t->getAnyNominal())
@@ -326,6 +354,8 @@ void swift::collectFunctionBodySILReferencesIfNeeded(CompilerInstance &Instance,
       }
     }
   }
+  PendingLayoutReferences::get().add(Instance.getASTContext(),
+                                     std::move(collected));
 }
 
 void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
@@ -353,12 +383,15 @@ void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
         files.push_back(SF);
   }
 
+  // Written once: take this context's references, so they don't outlive it.
+  LayoutReferences layout = PendingLayoutReferences::get().take(ctx);
+
   llvm::json::OStream J(os, /*IndentSize=*/1);
   J.object([&] {
     J.attribute("version", 1);
     J.attribute("module", Instance.getMainModule()->getName().str());
     J.attributeArray("functions", [&] {
-      FunctionBodyReferenceDumper dumper(ctx, J);
+      FunctionBodyReferenceDumper dumper(ctx, J, layout);
       for (auto *SF : files)
         dumper.dumpFile(*SF);
     });
