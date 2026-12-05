@@ -108,6 +108,10 @@ public:
   /// The path to collect the group information for the compiled source files.
   std::string GroupInfoPath;
 
+  /// The path to write the name references recorded while type-checking each
+  /// function body to, as JSON.
+  std::string FunctionBodyReferencesPath;
+
   /// The path to which we should store indexing data, if any.
   std::string IndexStorePath;
 

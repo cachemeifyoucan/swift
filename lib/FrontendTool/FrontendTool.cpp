@@ -21,6 +21,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/FrontendTool/FrontendTool.h"
+#include "FunctionBodyReferences.h"
 #include "TBD.h"
 #include "swift/AST/ASTBridging.h"
 #include "swift/AST/ASTDumper.h"
@@ -1271,6 +1272,8 @@ static void performEndOfPipelineActions(CompilerInstance &Instance) {
     dumpAPIIfNeeded(Instance);
     swift::emitFineModuleTraceIfNeeded(Instance, opts);
   }
+
+  dumpFunctionBodyReferencesIfNeeded(Instance);
 
   // Contains the hadError checks internally, we still want to output the
   // Objective-C header when there's errors and currently allowing them

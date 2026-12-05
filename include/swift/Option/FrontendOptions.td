@@ -615,6 +615,10 @@ def debug_cycles : Flag<["-"], "debug-cycles">,
 
 def debug_time_function_bodies : Flag<["-"], "debug-time-function-bodies">,
   HelpText<"Dumps the time it takes to type-check each function body">;
+def dump_function_body_references : Separate<["-"], "dump-function-body-references">,
+  MetaVarName<"<path>">,
+  HelpText<"Write the name references recorded while type-checking each "
+           "function body to <path>, as JSON">;
 def debug_time_expression_type_checking : Flag<["-"], "debug-time-expression-type-checking">,
   HelpText<"Dumps the time it takes to type-check each expression">;
 
