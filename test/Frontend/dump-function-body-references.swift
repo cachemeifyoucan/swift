@@ -36,6 +36,11 @@ func helper(_ x: Int) -> Int { x }
 
 func two() -> Int { 2 }
 
+func checked(_ x: Int) -> Int {
+  precondition(x > 0)
+  return x
+}
+
 func user(_ box: Box) -> Int {
   helper(box.value) + box.tripled
 }
@@ -64,6 +69,14 @@ func user(_ box: Box) -> Int {
 // literal still records looking them up.
 // CHECK-LABEL: "name": "two()",
 // CHECK: "name": "IntegerLiteralType"
+
+// A body whose code contains positions, here through precondition's
+// caller-side default arguments, says so.
+// CHECK-LABEL: "name": "checked(_:)",
+// CHECK: "embedsPosition": [
+// CHECK-DAG: "#file"
+// CHECK-DAG: "#line"
+// CHECK: "references"
 
 // Member lookups are recorded for the type and for the extension the member
 // was found in.
