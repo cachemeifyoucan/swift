@@ -80,6 +80,7 @@ add_swift_host_library(swiftAST STATIC
   Module.cpp
   ModuleDependencies.cpp
   ModuleLoader.cpp
+  HermeticLookup.cpp
   ModuleNameLookup.cpp
   NameLookup.cpp
   NameLookupRequests.cpp

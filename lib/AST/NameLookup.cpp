@@ -14,6 +14,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "HermeticLookup.h"
 #include "swift/AST/NameLookup.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/ASTWalker.h"
@@ -2318,6 +2319,7 @@ DirectLookupRequest::evaluate(Evaluator &evaluator,
   const auto &name = desc.Name;
   const auto flags = desc.Options;
   auto *decl = desc.DC;
+  hermetic::checkMemberLookup(name.getBaseName(), decl);
 
   ASTContext &ctx = decl->getASTContext();
   const bool excludeMacroExpansions =
