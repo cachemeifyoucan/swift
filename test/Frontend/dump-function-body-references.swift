@@ -1,6 +1,23 @@
 // RUN: %empty-directory(%t)
 // RUN: %target-swift-frontend -typecheck -module-name Refs %s -dump-function-body-references %t/refs.json
 // RUN: %FileCheck %s < %t/refs.json
+// RUN: not grep '"kind": "layout"' %t/refs.json
+
+// When SIL is generated, the types of this module each body's SIL uses are
+// recorded too.
+// RUN: %target-swift-frontend -emit-silgen -module-name Refs %s -dump-function-body-references %t/refs-sil.json -o /dev/null
+// RUN: %FileCheck --check-prefix=SIL %s < %t/refs-sil.json
+
+// SIL-LABEL: "name": "tripled.get",
+// SIL: "kind": "layout",
+// SIL-NEXT: "subject": {
+// SIL-NEXT: "module": "Refs",
+// SIL-NEXT: "type": "Box",
+// SIL-LABEL: "name": "user(_:)",
+// SIL: "kind": "layout",
+// SIL-NEXT: "subject": {
+// SIL-NEXT: "module": "Refs",
+// SIL-NEXT: "type": "Box",
 
 // CHECK: "version": 1,
 // CHECK: "module": "Refs",
