@@ -19,6 +19,13 @@
 // body, fingerprinted with the declarations they can resolve to, form part of
 // a cache key for the results of type-checking and compiling the body.
 //
+// Type checking doesn't record everything a body's code depends on: SILGen
+// also depends on the layout of the types the body handles (the convention
+// `self` is passed with, the stored properties an initializer initializes,
+// whether a class is final). So when SIL is generated, the nominal types of
+// this module that each body's SIL uses are written as `layout` references
+// too.
+//
 //===----------------------------------------------------------------------===//
 
 #include "FunctionBodyReferences.h"
@@ -34,6 +41,8 @@
 #include "swift/Frontend/Frontend.h"
 #include "swift/Parse/Lexer.h"
 #include "swift/SIL/SILDeclRef.h"
+#include "swift/SIL/SILFunction.h"
+#include "swift/SIL/SILModule.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -42,6 +51,31 @@ using namespace swift;
 namespace {
 
 using Reference = evaluator::DependencyCollector::Reference;
+
+/// The nominal types of the main module that each function's SIL uses,
+/// collected after SILGen, by the function whose body the SIL is from.
+llvm::DenseMap<const AbstractFunctionDecl *,
+               llvm::SetVector<const NominalTypeDecl *>> &
+layoutReferences() {
+  static llvm::DenseMap<const AbstractFunctionDecl *,
+                        llvm::SetVector<const NominalTypeDecl *>>
+      references;
+  return references;
+}
+
+/// The function declaration whose body \p DC is in: the outermost function
+/// that isn't local.
+const AbstractFunctionDecl *owningFunction(const DeclContext *DC) {
+  const AbstractFunctionDecl *owner = nullptr;
+  for (; DC; DC = DC->getParent()) {
+    if (auto *AFD = dyn_cast<AbstractFunctionDecl>(DC)) {
+      owner = AFD;
+      if (!AFD->getDeclContext()->isLocalContext())
+        break;
+    }
+  }
+  return owner;
+}
 
 class FunctionBodyReferenceDumper {
   ASTContext &Ctx;
@@ -235,12 +269,64 @@ private:
       J.attributeArray("references", [&] {
         for (auto &entry : order)
           writeReference(references[entry.second]);
+
+        // The types the body's SIL uses, if SIL was generated.
+        auto found = layoutReferences().find(AFD);
+        if (found == layoutReferences().end())
+          return;
+        SmallVector<std::pair<std::string, const NominalTypeDecl *>, 8> types;
+        for (auto *nominal : found->second)
+          types.push_back({qualifiedName(nominal), nominal});
+        llvm::sort(types, [](const auto &a, const auto &b) {
+          return a.first < b.first;
+        });
+        for (auto &type : types) {
+          J.object([&] {
+            J.attribute("kind", "layout");
+            writeSubject(type.second);
+          });
+        }
       });
     });
   }
 };
 
 } // end anonymous namespace
+
+void swift::collectFunctionBodySILReferencesIfNeeded(CompilerInstance &Instance,
+                                                     SILModule &SM) {
+  if (Instance.getInvocation()
+          .getFrontendOptions()
+          .FunctionBodyReferencesPath.empty())
+    return;
+
+  ModuleDecl *mainModule = Instance.getMainModule();
+  for (SILFunction &F : SM) {
+    if (F.isExternalDeclaration())
+      continue;
+    auto *owner = owningFunction(F.getDeclContext());
+    if (!owner)
+      continue;
+    auto &types = layoutReferences()[owner];
+    auto addType = [&](SILType type) {
+      type.getASTType().visit([&](Type t) {
+        if (auto *nominal = t->getAnyNominal())
+          if (nominal->getParentModule() == mainModule)
+            types.insert(nominal);
+      });
+    };
+    for (auto &block : F) {
+      for (auto *argument : block.getArguments())
+        addType(argument->getType());
+      for (auto &inst : block) {
+        for (auto result : inst.getResults())
+          addType(result->getType());
+        for (auto &operand : inst.getAllOperands())
+          addType(operand.get()->getType());
+      }
+    }
+  }
+}
 
 void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
   StringRef path =

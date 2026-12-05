@@ -2539,6 +2539,9 @@ static bool performCompileStepsPostSILGen(
   };
   FrontendStatsTracer tracer(Stats, "SIL-and-LLVM-processing");
 
+  // Before any SIL pass changes what SILGen produced.
+  collectFunctionBodySILReferencesIfNeeded(Instance, *SM);
+
   const auto &Invocation = Instance.getInvocation();
   const auto &opts = Invocation.getFrontendOptions();
   FrontendOptions::ActionType Action = opts.RequestedAction;
