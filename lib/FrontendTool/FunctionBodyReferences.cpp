@@ -31,6 +31,7 @@
 #include "FunctionBodyReferences.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/ASTMangler.h"
+#include "swift/AST/ASTWalker.h"
 #include "swift/AST/Decl.h"
 #include "swift/AST/DiagnosticsCommon.h"
 #include "swift/AST/SourceFile.h"
@@ -85,6 +86,29 @@ struct PendingLayoutReferences {
     LayoutReferences references = std::move(found->second);
     byContext.erase(found);
     return references;
+  }
+};
+
+/// The magic identifier literals (`#line`, `#file`, ...) whose values a body's
+/// code contains: written in the body, or the caller-side default arguments of
+/// its calls (as in `precondition`). They embed the position of the code in
+/// what it produces, unlike debug info, which can be generated separately.
+class PositionFinder : public ASTWalker {
+public:
+  llvm::SmallSetVector<StringRef, 4> kinds;
+
+  MacroWalking getMacroWalkingBehavior() const override {
+    return MacroWalking::Expansion;
+  }
+
+  PreWalkResult<Expr *> walkToExprPre(Expr *E) override {
+    if (auto *magic = dyn_cast<MagicIdentifierLiteralExpr>(E))
+      kinds.insert(MagicIdentifierLiteralExpr::getKindString(magic->getKind()));
+    if (auto *defaultArg = dyn_cast<DefaultArgumentExpr>(E))
+      if (defaultArg->isCallerSide())
+        if (auto *expr = defaultArg->getCallerSideDefaultExpr())
+          expr->walk(*this);
+    return Action::Continue(E);
   }
 };
 
@@ -281,6 +305,15 @@ private:
         for (auto entry : entryPoints(AFD))
           J.value(entry.mangle());
       });
+      if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
+        PositionFinder finder;
+        body->walk(finder);
+        if (!finder.kinds.empty())
+          J.attributeArray("embedsPosition", [&] {
+            for (auto kind : finder.kinds)
+              J.value(kind);
+          });
+      }
 
       SmallVector<Reference, 16> references;
       Ctx.evaluator.enumerateReferencesForRequest(
