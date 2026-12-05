@@ -566,9 +566,13 @@ Type TypeChecker::getDefaultType(ProtocolDecl *protocol, DeclContext *dc) {
 #undef PROTOCOL_WITH_NAME
   }
 
+  // The default type is looked up at module scope, and cached per file: key
+  // the request by the file's context too, so a cached result replays the
+  // dependencies recorded when it was computed into every request using it.
   return evaluateOrDefault(
       protocol->getASTContext().evaluator,
-      DefaultTypeRequest{knownKind.value(), dc}, nullptr);
+      DefaultTypeRequest{knownKind.value(), dc->getModuleScopeContext()},
+      nullptr);
 }
 
 static std::pair<const char *, bool> lookupDefaultTypeInfoForKnownProtocol(

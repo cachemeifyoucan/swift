@@ -17,6 +17,8 @@ extension Box {
 
 func helper(_ x: Int) -> Int { x }
 
+func two() -> Int { 2 }
+
 func user(_ box: Box) -> Int {
   helper(box.value) + box.tripled
 }
@@ -40,6 +42,11 @@ func user(_ box: Box) -> Int {
 // CHECK-NEXT: "name": "Int"
 // CHECK-NEXT: }
 // CHECK-NEXT: ]
+
+// The default literal types are cached per file, but every body using a
+// literal still records looking them up.
+// CHECK-LABEL: "name": "two()",
+// CHECK: "name": "IntegerLiteralType"
 
 // Member lookups are recorded for the type and for the extension the member
 // was found in.
