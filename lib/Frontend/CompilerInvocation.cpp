@@ -921,6 +921,11 @@ static bool ParseCASArgs(CASOptions &Opts, ArgList &Args,
   for (const auto &Mapping : FrontendOpts.CacheReplayPrefixMap)
     Opts.ScannerMappedPrefixes.push_back(Mapping.first);
 
+  if (const Arg *A = Args.getLastArg(OPT_fgc_slice_root))
+    Opts.FGCSliceRoot = A->getValue();
+  if (const Arg *A = Args.getLastArg(OPT_fgc_slice_directory))
+    Opts.FGCSliceDirectory = A->getValue();
+
   Opts.CASFSInputOverlay |= Args.hasArg(OPT_cas_fs_input_overlay);
   if (Opts.CASFSInputOverlay && Opts.EnableCaching) {
     // The content of the input files is read from disk, so it no longer

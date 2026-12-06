@@ -13,6 +13,7 @@ add_swift_host_library(swiftFrontend STATIC
   DiagnosticHelper.cpp
   DiagnosticVerifier.cpp
   Frontend.cpp
+  SyntaxCASSlice.cpp
   FrontendInputsAndOutputs.cpp
   FrontendOptions.cpp
   MakeStyleDependencies.cpp
