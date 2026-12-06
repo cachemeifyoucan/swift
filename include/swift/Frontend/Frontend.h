@@ -243,7 +243,8 @@ public:
 
   bool requiresCAS() const {
     return CASOpts.EnableCaching || IRGenOpts.UseCASBackend ||
-           CASOpts.ImportModuleFromCAS || CASOpts.CASFSInputOverlay;
+           CASOpts.ImportModuleFromCAS || CASOpts.CASFSInputOverlay ||
+           !CASOpts.FGCSliceRoot.empty();
   }
 
   void setClangModuleCachePath(StringRef Path) {

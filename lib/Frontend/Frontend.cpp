@@ -36,6 +36,7 @@
 #include "swift/Frontend/CachingUtils.h"
 #include "swift/Frontend/CompileJobCacheKey.h"
 #include "swift/Frontend/ModuleInterfaceLoader.h"
+#include "swift/Frontend/SyntaxCASSlice.h"
 #include "swift/Parse/Lexer.h"
 #include "swift/SIL/SILModule.h"
 #include "swift/SILOptimizer/PassManager/Passes.h"
@@ -531,6 +532,11 @@ bool CompilerInstance::setupCompileJobBaseKeyIfNeeded(
   if (!getInvocation().requiresCAS())
     return false;
 
+  // Reading a slice from the CAS doesn't cache the compile.
+  const auto &CASOpts = getInvocation().getCASOptions();
+  if (!CASOpts.FGCSliceRoot.empty() && !CASOpts.EnableCaching)
+    return false;
+
   // create baseline key.
   auto BaseKey = createCompileJobBaseCacheKey(*CAS, Args, BaseFS);
   if (!BaseKey) {
@@ -825,6 +831,43 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
       OverlayVFS->pushOverlay(std::move(InputFS));
     }
 
+    SourceMgr.setFileSystem(std::move(OverlayVFS));
+  }
+
+  // The source files of a slice, from the CAS.
+  if (!CASOpts.FGCSliceRoot.empty()) {
+    auto reportError = [&](llvm::Error E) -> bool {
+      Diagnostics.diagnose(SourceLoc(), diag::error_cas, "loading the slice",
+                           toString(std::move(E)));
+      return true;
+    };
+    auto ID = CAS->parseID(CASOpts.FGCSliceRoot);
+    if (!ID)
+      return reportError(ID.takeError());
+    auto Ref = CAS->getReference(*ID);
+    if (!Ref)
+      return reportError(llvm::createStringError(
+          llvm::inconvertibleErrorCode(),
+          "the slice root " + CASOpts.FGCSliceRoot + " isn't in the CAS"));
+    auto Slice = loadSyntaxCASSlice(*CAS, *Ref);
+    if (!Slice)
+      return reportError(Slice.takeError());
+    llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> SliceFS =
+        new llvm::vfs::InMemoryFileSystem();
+    for (auto &File : Slice->Files) {
+      SmallString<128> Path(CASOpts.FGCSliceDirectory);
+      llvm::sys::path::append(Path, File.first);
+      SliceFS->addFile(Path, 0,
+                       llvm::MemoryBuffer::getMemBufferCopy(File.second, Path));
+    }
+    SmallString<128> Exclusions(CASOpts.FGCSliceDirectory);
+    llvm::sys::path::append(Exclusions, "exclusions.txt");
+    SliceFS->addFile(Exclusions, 0,
+                     llvm::MemoryBuffer::getMemBufferCopy(Slice->Exclusions,
+                                                          Exclusions));
+    llvm::IntrusiveRefCntPtr<llvm::vfs::OverlayFileSystem> OverlayVFS =
+        new llvm::vfs::OverlayFileSystem(SourceMgr.getFileSystem());
+    OverlayVFS->pushOverlay(std::move(SliceFS));
     SourceMgr.setFileSystem(std::move(OverlayVFS));
   }
 

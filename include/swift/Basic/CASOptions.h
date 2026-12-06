@@ -72,6 +72,12 @@ public:
   /// content no longer contributes to the cache key.
   bool CASFSInputOverlay = false;
 
+  /// The ID of the root object of a slice (for fine-grained caching) to read
+  /// the source files from: SwiftSyntaxCAS syntax trees, which appear as the
+  /// files of FGCSliceDirectory.
+  std::string FGCSliceRoot;
+  std::string FGCSliceDirectory = "/fgc-slice";
+
   /// Path prefixes that the dependency scanner substituted into this
   /// invocation, i.e. the `<prefix>` arguments of `-cache-replay-prefix-map`.
   /// Paths under these prefixes are not the original paths on disk.
