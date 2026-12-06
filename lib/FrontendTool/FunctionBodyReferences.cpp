@@ -13,7 +13,8 @@
 // Implements -dump-function-body-references: for each function body that was
 // type-checked, writes the name references the request evaluator recorded
 // while type-checking it, including those of the requests it evaluated or
-// replayed (signatures of the declarations it used, and so on).
+// replayed (signatures of the declarations it used, and so on). As JSON, or,
+// to a `.fgctrace` file, in a compact binary form with everything interned.
 //
 // This is an experiment towards fine-grained caching: the references of a
 // body, fingerprinted with the declarations they can resolve to, form part of
@@ -45,9 +46,16 @@
 #include "swift/SIL/SILDeclRef.h"
 #include "swift/SIL/SILFunction.h"
 #include "swift/SIL/SILModule.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/JSON.h"
+#include "llvm/Support/LEB128.h"
 #include "llvm/Support/raw_ostream.h"
+#include <map>
 #include <mutex>
+#include <optional>
+#include <tuple>
 
 using namespace swift;
 
@@ -143,21 +151,73 @@ const AbstractFunctionDecl *owningFunction(const DeclContext *DC) {
   return owner;
 }
 
-class FunctionBodyReferenceDumper {
+/// Where something is: a buffer identifier and an offset.
+struct LocationRecord {
+  std::string file;
+  unsigned offset = 0;
+  bool operator<(const LocationRecord &other) const {
+    return std::tie(file, offset) < std::tie(other.file, other.offset);
+  }
+};
+
+/// A reference's subject: a nominal type, or a context that isn't one.
+struct SubjectRecord {
+  bool unknown = false;
+  bool local = false;
+  std::string module;
+  std::string type;
+  std::optional<LocationRecord> location;
+  std::optional<LocationRecord> extension;
+
+  auto tie() const {
+    return std::tie(unknown, local, module, type, location, extension);
+  }
+  bool operator<(const SubjectRecord &other) const {
+    return tie() < other.tie();
+  }
+};
+
+struct ReferenceRecord {
+  StringRef kind;
+  std::string name;
+  std::optional<SubjectRecord> subject;
+
+  bool operator<(const ReferenceRecord &other) const {
+    return std::tie(kind, name, subject) <
+           std::tie(other.kind, other.name, other.subject);
+  }
+};
+
+/// A function body (a unit) and its references.
+struct FunctionRecord {
+  std::string name;
+  StringRef kind;
+  std::string context;
+  std::string file;
+  unsigned start = 0, end = 0;
+  std::string mangled;
+  SmallVector<std::string, 2> silNames;
+  SmallVector<StringRef, 2> embedsPosition;
+  std::vector<ReferenceRecord> references;
+};
+
+/// Collects the units of source files and their references.
+class FunctionBodyReferenceCollector {
   ASTContext &Ctx;
   SourceManager &SM;
-  llvm::json::OStream &J;
   Mangle::ASTMangler Mangler;
   const LayoutReferences &Layout;
 
 public:
-  FunctionBodyReferenceDumper(ASTContext &ctx, llvm::json::OStream &j,
-                              const LayoutReferences &layout)
-      : Ctx(ctx), SM(ctx.SourceMgr), J(j), Mangler(ctx), Layout(layout) {}
+  std::vector<FunctionRecord> functions;
 
-  /// Writes the units of \p SF, the functions and accessors that were
+  FunctionBodyReferenceCollector(ASTContext &ctx,
+                                 const LayoutReferences &layout)
+      : Ctx(ctx), SM(ctx.SourceMgr), Mangler(ctx), Layout(layout) {}
+
+  /// Collects the units of \p SF, the functions and accessors that were
   /// written in its buffer.
-  void dumpFile(SourceFile &SF) {
+  void collectFile(SourceFile &SF) {
     for (auto *D : SF.getTopLevelDecls())
       visit(D, SF.getBufferID());
   }
@@ -171,9 +231,9 @@ private:
       for (auto *accessor : storage->getAllAccessors())
         if (!accessor->isImplicit() &&
             isInBuffer(accessor->getStartLoc(), bufferID))
-          dumpFunction(accessor, bufferID);
+          collectFunction(accessor, bufferID);
     } else if (auto *AFD = dyn_cast<AbstractFunctionDecl>(D)) {
-      dumpFunction(AFD, bufferID);
+      collectFunction(AFD, bufferID);
     }
 
     if (auto *IDC = dyn_cast<IterableDeclContext>(D))
@@ -197,82 +257,56 @@ private:
     return name;
   }
 
-  /// Writes where \p loc is, as a buffer identifier and an offset.
-  void writeLocation(SourceLoc loc) {
+  std::optional<LocationRecord> location(SourceLoc loc) {
     if (loc.isInvalid())
-      return;
+      return std::nullopt;
     unsigned bufferID = SM.findBufferContainingLoc(loc);
-    J.attribute("file", SM.getIdentifierForBuffer(bufferID));
-    J.attribute("offset", SM.getLocOffsetInBuffer(loc, bufferID));
+    return LocationRecord{SM.getIdentifierForBuffer(bufferID).str(),
+                          SM.getLocOffsetInBuffer(loc, bufferID)};
   }
 
-  void writeSubject(const DeclContext *DC) {
-    J.attributeObject("subject", [&] {
-      auto *nominal = DC->getSelfNominalTypeDecl();
-      if (!nominal) {
-        J.attribute("unknown", true);
-        return;
-      }
-      J.attribute("module", nominal->getParentModule()->getName().str());
-      J.attribute("type", qualifiedName(nominal));
-      if (nominal->getDeclContext()->isLocalContext())
-        J.attribute("local", true);
-      if (nominal->getDeclContext()->getParentSourceFile())
-        writeLocation(nominal->getLoc());
-      if (auto *ext = dyn_cast<ExtensionDecl>(DC)) {
-        J.attributeObject("extension", [&] { writeLocation(ext->getLoc()); });
-      }
-    });
-  }
-
-  /// A key ordering references by everything that is written for them.
-  std::string sortKey(const Reference &ref) {
-    std::string key;
-    llvm::raw_string_ostream os(key);
-    os << unsigned(ref.kind) << '\0' << ref.name.userFacingName() << '\0';
-    if (ref.subject) {
-      if (auto *nominal = ref.subject->getSelfNominalTypeDecl())
-        os << nominal->getParentModule()->getName() << '\0'
-           << qualifiedName(nominal) << '\0';
-      if (auto *ext = dyn_cast<ExtensionDecl>(ref.subject)) {
-        SourceLoc loc = ext->getLoc();
-        if (loc.isValid()) {
-          unsigned bufferID = SM.findBufferContainingLoc(loc);
-          os << SM.getIdentifierForBuffer(bufferID) << '\0'
-             << SM.getLocOffsetInBuffer(loc, bufferID);
-        }
-      }
+  SubjectRecord subject(const DeclContext *DC) {
+    SubjectRecord subject;
+    auto *nominal = DC->getSelfNominalTypeDecl();
+    if (!nominal) {
+      subject.unknown = true;
+      return subject;
     }
-    return key;
+    subject.module = nominal->getParentModule()->getName().str().str();
+    subject.type = qualifiedName(nominal);
+    subject.local = nominal->getDeclContext()->isLocalContext();
+    if (nominal->getDeclContext()->getParentSourceFile())
+      subject.location = location(nominal->getLoc());
+    if (auto *ext = dyn_cast<ExtensionDecl>(DC))
+      subject.extension = location(ext->getLoc());
+    return subject;
   }
 
-  void writeReference(const Reference &ref) {
+  std::optional<ReferenceRecord> reference(const Reference &ref) {
     using Kind = Reference::Kind;
-    StringRef kind;
+    ReferenceRecord record;
     switch (ref.kind) {
     case Kind::Empty:
     case Kind::Tombstone:
-      return;
+      return std::nullopt;
     case Kind::UsedMember:
-      kind = "usedMember";
+      record.kind = "usedMember";
       break;
     case Kind::PotentialMember:
-      kind = "potentialMember";
+      record.kind = "potentialMember";
       break;
     case Kind::TopLevel:
-      kind = "topLevel";
+      record.kind = "topLevel";
       break;
     case Kind::Dynamic:
-      kind = "dynamic";
+      record.kind = "dynamic";
       break;
     }
-    J.object([&] {
-      J.attribute("kind", kind);
-      if (!ref.name.empty())
-        J.attribute("name", ref.name.userFacingName());
-      if (ref.subject)
-        writeSubject(ref.subject);
-    });
+    if (!ref.name.empty())
+      record.name = ref.name.userFacingName().str();
+    if (ref.subject)
+      record.subject = subject(ref.subject);
+    return record;
   }
 
   /// The SIL entry points of \p AFD, which own the SIL functions of its body
@@ -288,13 +322,13 @@ private:
     return {SILDeclRef(AFD, Kind::Func)};
   }
 
-  void dumpFunction(AbstractFunctionDecl *AFD, unsigned bufferID) {
+  void collectFunction(AbstractFunctionDecl *AFD, unsigned bufferID) {
     if (!AFD->isBodyTypeChecked())
       return;
 
-    std::string name;
+    FunctionRecord record;
     {
-      llvm::raw_string_ostream os(name);
+      llvm::raw_string_ostream os(record.name);
       if (auto *accessor = dyn_cast<AccessorDecl>(AFD)) {
         accessor->getStorage()->getName().print(os);
         os << "." << getAccessorLabel(accessor->getAccessorKind());
@@ -302,71 +336,272 @@ private:
         AFD->getName().print(os);
       }
     }
-
     auto range = Lexer::getCharSourceRangeFromSourceRange(
         SM, AFD->getSourceRangeIncludingAttrs());
+    record.kind = Decl::getKindName(AFD->getKind());
+    if (auto *nominal = AFD->getDeclContext()->getSelfNominalTypeDecl())
+      record.context = qualifiedName(nominal);
+    record.file = SM.getIdentifierForBuffer(bufferID).str();
+    record.start = SM.getLocOffsetInBuffer(range.getStart(), bufferID);
+    record.end = SM.getLocOffsetInBuffer(range.getEnd(), bufferID);
+    if (!isa<AccessorDecl>(AFD))
+      record.mangled = Mangler.mangleAnyDecl(AFD, /*addPrefix=*/true);
+    for (auto entry : entryPoints(AFD))
+      record.silNames.push_back(entry.mangle());
+    if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
+      PositionFinder finder;
+      if (getActorIsolation(AFD).isActorIsolated())
+        finder.addTrapLocation();
+      body->walk(finder);
+      record.embedsPosition.append(finder.kinds.begin(), finder.kinds.end());
+    }
 
-    J.object([&] {
-      J.attribute("name", name);
-      J.attribute("kind", Decl::getKindName(AFD->getKind()));
-      if (auto *nominal = AFD->getDeclContext()->getSelfNominalTypeDecl())
-        J.attribute("context", qualifiedName(nominal));
-      J.attribute("file", SM.getIdentifierForBuffer(bufferID));
-      J.attributeArray("range", [&] {
-        J.value(SM.getLocOffsetInBuffer(range.getStart(), bufferID));
-        J.value(SM.getLocOffsetInBuffer(range.getEnd(), bufferID));
-      });
-      if (!isa<AccessorDecl>(AFD))
-        J.attribute("mangled", Mangler.mangleAnyDecl(AFD, /*addPrefix=*/true));
-      J.attributeArray("silNames", [&] {
-        for (auto entry : entryPoints(AFD))
-          J.value(entry.mangle());
-      });
-      if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
-        PositionFinder finder;
-        if (getActorIsolation(AFD).isActorIsolated())
-          finder.addTrapLocation();
-        body->walk(finder);
-        if (!finder.kinds.empty())
-          J.attributeArray("embedsPosition", [&] {
-            for (auto kind : finder.kinds)
-              J.value(kind);
-          });
-      }
-
-      SmallVector<Reference, 16> references;
-      Ctx.evaluator.enumerateReferencesForRequest(
-          TypeCheckFunctionBodyRequest{AFD},
-          [&](const Reference &ref) { references.push_back(ref); });
-
-      // Sort the references, so that the output doesn't depend on the order
-      // in which they were recorded.
-      SmallVector<std::pair<std::string, unsigned>, 16> order;
-      for (unsigned i : indices(references))
-        order.push_back({sortKey(references[i]), i});
-      llvm::sort(order);
-      J.attributeArray("references", [&] {
-        for (auto &entry : order)
-          writeReference(references[entry.second]);
-
-        // The types the body's SIL uses, if SIL was generated.
-        auto found = Layout.find(AFD);
-        if (found == Layout.end())
-          return;
-        SmallVector<std::pair<std::string, const NominalTypeDecl *>, 8> types;
-        for (auto *nominal : found->second)
-          types.push_back({qualifiedName(nominal), nominal});
-        llvm::sort(types, [](const auto &a, const auto &b) {
-          return a.first < b.first;
+    Ctx.evaluator.enumerateReferencesForRequest(
+        TypeCheckFunctionBodyRequest{AFD}, [&](const Reference &ref) {
+          if (auto r = reference(ref))
+            record.references.push_back(std::move(*r));
         });
-        for (auto &type : types) {
-          J.object([&] {
-            J.attribute("kind", "layout");
-            writeSubject(type.second);
-          });
-        }
+    // Sorted, so that the output doesn't depend on the order in which they
+    // were recorded, and unique.
+    llvm::sort(record.references);
+    record.references.erase(
+        std::unique(record.references.begin(), record.references.end(),
+                    [](const ReferenceRecord &a, const ReferenceRecord &b) {
+                      return !(a < b) && !(b < a);
+                    }),
+        record.references.end());
+
+    // The types the body's SIL uses, if SIL was generated.
+    auto found = Layout.find(AFD);
+    if (found != Layout.end()) {
+      std::vector<ReferenceRecord> types;
+      for (auto *nominal : found->second) {
+        ReferenceRecord layout;
+        layout.kind = "layout";
+        layout.subject = subject(nominal);
+        types.push_back(std::move(layout));
+      }
+      llvm::sort(types, [](const ReferenceRecord &a, const ReferenceRecord &b) {
+        return a.subject->type < b.subject->type;
       });
+      for (auto &type : types)
+        record.references.push_back(std::move(type));
+    }
+    functions.push_back(std::move(record));
+  }
+};
+
+void writeLocation(llvm::json::OStream &J, const LocationRecord &location) {
+  J.attribute("file", location.file);
+  J.attribute("offset", location.offset);
+}
+
+void writeJSON(llvm::raw_ostream &os, StringRef module,
+               ArrayRef<FunctionRecord> functions) {
+  llvm::json::OStream J(os, /*IndentSize=*/1);
+  J.object([&] {
+    J.attribute("version", 1);
+    J.attribute("module", module);
+    J.attributeArray("functions", [&] {
+      for (auto &function : functions) {
+        J.object([&] {
+          J.attribute("name", function.name);
+          J.attribute("kind", function.kind);
+          if (!function.context.empty())
+            J.attribute("context", function.context);
+          J.attribute("file", function.file);
+          J.attributeArray("range", [&] {
+            J.value(function.start);
+            J.value(function.end);
+          });
+          if (!function.mangled.empty())
+            J.attribute("mangled", function.mangled);
+          J.attributeArray("silNames", [&] {
+            for (auto &name : function.silNames)
+              J.value(name);
+          });
+          if (!function.embedsPosition.empty())
+            J.attributeArray("embedsPosition", [&] {
+              for (auto kind : function.embedsPosition)
+                J.value(kind);
+            });
+          J.attributeArray("references", [&] {
+            for (auto &ref : function.references) {
+              J.object([&] {
+                J.attribute("kind", ref.kind);
+                if (!ref.name.empty())
+                  J.attribute("name", ref.name);
+                if (!ref.subject)
+                  return;
+                auto &subject = *ref.subject;
+                J.attributeObject("subject", [&] {
+                  if (subject.unknown) {
+                    J.attribute("unknown", true);
+                    return;
+                  }
+                  J.attribute("module", subject.module);
+                  J.attribute("type", subject.type);
+                  if (subject.local)
+                    J.attribute("local", true);
+                  if (subject.location)
+                    writeLocation(J, *subject.location);
+                  if (subject.extension)
+                    J.attributeObject("extension", [&] {
+                      writeLocation(J, *subject.extension);
+                    });
+                });
+              });
+            }
+          });
+        });
+      }
     });
+  });
+  os << "\n";
+}
+
+/// Writes the binary form, `fgc.trace.v1`: everything interned.
+///
+///     "FGCTRACE" 1
+///     strings:    count, then each: length, bytes
+///     subjects:   count, then each: flags (1 unknown, 2 local, 4 location,
+///                 8 extension), module+1, type+1, [file, offset],
+///                 [file, offset]
+///     references: count, then each: kind (0 usedMember, 1 potentialMember,
+///                 2 topLevel, 3 dynamic, 4 layout), name+1, subject+1
+///     module:     string
+///     functions:  count, then each: name, kind, context+1, file, start, end,
+///                 mangled+1, silNames (count, strings), embedsPosition
+///                 (count, strings), references (count, indices)
+///
+/// Numbers are unsigned LEB128; strings are indices into the string table,
+/// and `+1` ones are 0 when absent.
+class BinaryTraceWriter {
+  llvm::StringMap<unsigned> stringIndex;
+  std::vector<std::string> strings;
+  std::map<SubjectRecord, unsigned> subjectIndex;
+  std::vector<const SubjectRecord *> subjects;
+  std::map<std::tuple<unsigned, unsigned, unsigned>, unsigned> referenceIndex;
+  std::vector<std::tuple<unsigned, unsigned, unsigned>> references;
+
+  unsigned string(StringRef s) {
+    auto [it, inserted] = stringIndex.try_emplace(s, strings.size());
+    if (inserted)
+      strings.push_back(s.str());
+    return it->second;
+  }
+  unsigned optionalString(StringRef s) { return s.empty() ? 0 : string(s) + 1; }
+
+  unsigned subject(const std::optional<SubjectRecord> &subject) {
+    if (!subject)
+      return 0;
+    auto [it, inserted] = subjectIndex.try_emplace(*subject, subjects.size());
+    if (inserted) {
+      subjects.push_back(&it->first);
+      // Intern its strings now, in a deterministic order.
+      if (!subject->unknown) {
+        string(subject->module);
+        string(subject->type);
+      }
+      if (subject->location)
+        string(subject->location->file);
+      if (subject->extension)
+        string(subject->extension->file);
+    }
+    return it->second + 1;
+  }
+
+  static unsigned kindNumber(StringRef kind) {
+    return llvm::StringSwitch<unsigned>(kind)
+        .Case("usedMember", 0)
+        .Case("potentialMember", 1)
+        .Case("topLevel", 2)
+        .Case("dynamic", 3)
+        .Case("layout", 4);
+  }
+
+  unsigned reference(const ReferenceRecord &ref) {
+    auto key = std::make_tuple(kindNumber(ref.kind), optionalString(ref.name),
+                               subject(ref.subject));
+    auto [it, inserted] = referenceIndex.try_emplace(key, references.size());
+    if (inserted)
+      references.push_back(key);
+    return it->second;
+  }
+
+  static void number(llvm::raw_ostream &os, uint64_t value) {
+    llvm::encodeULEB128(value, os);
+  }
+
+public:
+  void write(llvm::raw_ostream &os, StringRef module,
+             ArrayRef<FunctionRecord> functions) {
+    // Intern everything first.
+    std::vector<SmallVector<unsigned, 32>> functionReferences;
+    unsigned moduleString = string(module);
+    for (auto &function : functions) {
+      string(function.name);
+      string(function.kind);
+      optionalString(function.context);
+      string(function.file);
+      optionalString(function.mangled);
+      for (auto &name : function.silNames)
+        string(name);
+      for (auto kind : function.embedsPosition)
+        string(kind);
+      auto &indices = functionReferences.emplace_back();
+      for (auto &ref : function.references)
+        indices.push_back(reference(ref));
+    }
+
+    os << "FGCTRACE";
+    os << char(1);
+    number(os, strings.size());
+    for (auto &s : strings) {
+      number(os, s.size());
+      os << s;
+    }
+    number(os, subjects.size());
+    for (auto *subject : subjects) {
+      unsigned flags = (subject->unknown ? 1 : 0) | (subject->local ? 2 : 0) |
+                       (subject->location ? 4 : 0) |
+                       (subject->extension ? 8 : 0);
+      number(os, flags);
+      number(os, subject->unknown ? 0 : string(subject->module) + 1);
+      number(os, subject->unknown ? 0 : string(subject->type) + 1);
+      for (auto &location : {subject->location, subject->extension}) {
+        if (!location)
+          continue;
+        number(os, string(location->file));
+        number(os, location->offset);
+      }
+    }
+    number(os, references.size());
+    for (auto &[kind, name, subject] : references) {
+      number(os, kind);
+      number(os, name);
+      number(os, subject);
+    }
+    number(os, moduleString);
+    number(os, functions.size());
+    for (auto [function, indices] : llvm::zip(functions, functionReferences)) {
+      number(os, string(function.name));
+      number(os, string(function.kind));
+      number(os, optionalString(function.context));
+      number(os, string(function.file));
+      number(os, function.start);
+      number(os, function.end);
+      number(os, optionalString(function.mangled));
+      number(os, function.silNames.size());
+      for (auto &name : function.silNames)
+        number(os, string(name));
+      number(os, function.embedsPosition.size());
+      for (auto kind : function.embedsPosition)
+        number(os, string(kind));
+      number(os, indices.size());
+      for (unsigned index : indices)
+        number(os, index);
+    }
   }
 };
 
@@ -424,7 +659,9 @@ void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
 
   auto &ctx = Instance.getASTContext();
   std::error_code EC;
-  llvm::raw_fd_ostream os(path, EC, llvm::sys::fs::OF_Text);
+  llvm::raw_fd_ostream os(path, EC,
+                          path.ends_with(".fgctrace") ? llvm::sys::fs::OF_None
+                                                      : llvm::sys::fs::OF_Text);
   if (EC) {
     ctx.Diags.diagnose(SourceLoc(), diag::error_opening_output, path,
                        EC.message());
@@ -444,15 +681,12 @@ void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
   // Written once: take this context's references, so they don't outlive it.
   LayoutReferences layout = PendingLayoutReferences::get().take(ctx);
 
-  llvm::json::OStream J(os, /*IndentSize=*/1);
-  J.object([&] {
-    J.attribute("version", 1);
-    J.attribute("module", Instance.getMainModule()->getName().str());
-    J.attributeArray("functions", [&] {
-      FunctionBodyReferenceDumper dumper(ctx, J, layout);
-      for (auto *SF : files)
-        dumper.dumpFile(*SF);
-    });
-  });
-  os << "\n";
+  FunctionBodyReferenceCollector collector(ctx, layout);
+  for (auto *SF : files)
+    collector.collectFile(*SF);
+  StringRef module = Instance.getMainModule()->getName().str();
+  if (path.ends_with(".fgctrace"))
+    BinaryTraceWriter().write(os, module, collector.functions);
+  else
+    writeJSON(os, module, collector.functions);
 }
