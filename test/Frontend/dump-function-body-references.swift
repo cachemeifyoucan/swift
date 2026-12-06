@@ -41,6 +41,10 @@ func checked(_ x: Int) -> Int {
   return x
 }
 
+func unwrapped(_ x: Int?) -> Int {
+  x!
+}
+
 func user(_ box: Box) -> Int {
   helper(box.value) + box.tripled
 }
@@ -76,6 +80,14 @@ func user(_ box: Box) -> Int {
 // CHECK: "embedsPosition": [
 // CHECK-DAG: "#file"
 // CHECK-DAG: "#line"
+// CHECK: "references"
+
+// So does one whose code traps with its position, as a force unwrap does.
+// CHECK-LABEL: "name": "unwrapped(_:)",
+// CHECK: "embedsPosition": [
+// CHECK-DAG: "#file"
+// CHECK-DAG: "#line"
+// CHECK-DAG: "#column"
 // CHECK: "references"
 
 // Member lookups are recorded for the type and for the extension the member

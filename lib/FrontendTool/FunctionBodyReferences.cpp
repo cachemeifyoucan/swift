@@ -32,6 +32,7 @@
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/ASTMangler.h"
 #include "swift/AST/ASTWalker.h"
+#include "swift/AST/ActorIsolation.h"
 #include "swift/AST/Decl.h"
 #include "swift/AST/DiagnosticsCommon.h"
 #include "swift/AST/SourceFile.h"
@@ -89,13 +90,23 @@ struct PendingLayoutReferences {
   }
 };
 
-/// The magic identifier literals (`#line`, `#file`, ...) whose values a body's
-/// code contains: written in the body, or the caller-side default arguments of
-/// its calls (as in `precondition`). They embed the position of the code in
-/// what it produces, unlike debug info, which can be generated separately.
+/// The source positions a body's code contains, unlike its debug info, which
+/// can be generated separately:
+/// - magic identifier literals (`#line`, `#file`, ...), written in the body or
+///   as caller-side default arguments of its calls (as in `precondition`);
+/// - the file, line, and column SILGen passes to the runtime for traps: force
+///   unwraps (also implicit, of implicitly unwrapped optionals), `try!`,
+///   editor placeholders, and the executor checks of actor-isolated code
+///   (assumed for every isolated function and closure).
 class PositionFinder : public ASTWalker {
 public:
   llvm::SmallSetVector<StringRef, 4> kinds;
+
+  void addTrapLocation() {
+    kinds.insert("#file");
+    kinds.insert("#line");
+    kinds.insert("#column");
+  }
 
   MacroWalking getMacroWalkingBehavior() const override {
     return MacroWalking::Expansion;
@@ -108,6 +119,12 @@ public:
       if (defaultArg->isCallerSide())
         if (auto *expr = defaultArg->getCallerSideDefaultExpr())
           expr->walk(*this);
+    if (isa<ForceValueExpr>(E) || isa<ForceTryExpr>(E) ||
+        isa<EditorPlaceholderExpr>(E))
+      addTrapLocation();
+    if (auto *closure = dyn_cast<AbstractClosureExpr>(E))
+      if (closure->getActorIsolation().isActorIsolated())
+        addTrapLocation();
     return Action::Continue(E);
   }
 };
@@ -307,6 +324,8 @@ private:
       });
       if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
         PositionFinder finder;
+        if (getActorIsolation(AFD).isActorIsolated())
+          finder.addTrapLocation();
         body->walk(finder);
         if (!finder.kinds.empty())
           J.attributeArray("embedsPosition", [&] {
