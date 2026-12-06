@@ -44,6 +44,7 @@
 #include "swift/Serialization/SerializedSILLoader.h"
 #include "swift/Subsystems.h"
 #include "llvm/ProfileData/InstrProfReader.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 using namespace swift;
 using namespace Lowering;
@@ -1376,6 +1377,16 @@ void SILGenModule::emitFunctionDefinition(SILDeclRef constant, SILFunction *f) {
   }
 }
 
+/// Fine-grained caching compiles a subset of a file's functions and caches
+/// each with the declaration it belongs to, so it needs every function a
+/// declaration owns, used or not: the default argument generators of
+/// private functions, their stored property initializers, and so on.
+static llvm::cl::opt<bool> EmitDelayedFunctionsEagerly(
+    "swift-silgen-emit-delayed-eagerly", llvm::cl::init(false),
+    llvm::cl::desc("Emit the functions SILGen emits only when they are used "
+                   "(such as the default argument generators of private "
+                   "functions) eagerly"));
+
 void SILGenModule::emitOrDelayFunction(SILDeclRef constant) {
   assert(!constant.isThunk());
   assert(!constant.isClangImported());
@@ -1386,7 +1397,8 @@ void SILGenModule::emitOrDelayFunction(SILDeclRef constant) {
   // generated C++ header may call implicit ones, such as synthesized accessors
   // and memberwise initializers.
   auto linkage = constant.getLinkage(ForDefinition);;
-  bool mayDelay = !constant.shouldBeEmittedForDebugger() &&
+  bool mayDelay = !EmitDelayedFunctionsEagerly &&
+                  !constant.shouldBeEmittedForDebugger() &&
                   !constant.hasUserWrittenCode() &&
                   !constant.isDynamicallyReplaceable() &&
                   !isPossiblyUsedExternally(linkage, M.isWholeModule()) &&

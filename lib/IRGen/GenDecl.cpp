@@ -52,6 +52,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
 #include "llvm/Support/Compiler.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
@@ -1160,6 +1161,15 @@ void IRGenModule::emitGlobalLists() {
   EmittedStaticInitializers = true;
 }
 
+/// Fine-grained caching compiles a subset of a file's functions and caches
+/// each with the declaration it belongs to, so it needs the private
+/// functions of the module's declarations even when nothing it compiled uses
+/// them (a private function's default argument generators, say).
+static llvm::cl::opt<bool> EmitPrivateFunctionsEagerly(
+    "swift-irgen-emit-private-eagerly", llvm::cl::init(false),
+    llvm::cl::desc("Emit the private functions of the module's declarations "
+                   "even when they are unused"));
+
 // Eagerly emit functions that are externally visible. Functions that are
 // dynamic replacements must also be eagerly emitted.
 static bool isLazilyEmittedFunction(SILFunction &f, SILModule &m) {
@@ -1177,6 +1187,11 @@ static bool isLazilyEmittedFunction(SILFunction &f, SILModule &m) {
   }
 
   if (f.getDynamicallyReplacedFunction())
+    return false;
+
+  // Private functions are always the module's own.
+  if (EmitPrivateFunctionsEagerly && f.getLinkage() == SILLinkage::Private &&
+      f.isDefinition())
     return false;
 
   return true;
