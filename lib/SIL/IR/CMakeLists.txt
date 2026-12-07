@@ -6,6 +6,7 @@ target_sources(swiftSIL PRIVATE
   Linker.cpp
   Notifications.cpp
   OperandOwnership.cpp
+  FGCPartition.cpp
   SIL.cpp
   SILArgument.cpp
   SILBasicBlock.cpp

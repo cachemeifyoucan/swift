@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/SIL/FormalLinkage.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/SIL/SILModule.h"
 #include "swift/SIL/SILDeclRef.h"
 #include "swift/SIL/SILType.h"
@@ -57,6 +58,10 @@ FormalLinkage swift::getDeclLinkage(const ValueDecl *D) {
     return FormalLinkage::HiddenUnique;
   case AccessLevel::FilePrivate:
   case AccessLevel::Private:
+    // Compiled in partitions, another partition may use it: its name is
+    // unique through its file's private discriminator.
+    if (fgc::isPartitionMode())
+      return FormalLinkage::HiddenUnique;
     return FormalLinkage::Private;
   }
 
@@ -139,6 +144,9 @@ swift::getLinkageForProtocolConformance(const ProtocolConformance *C,
   switch (access) {
     case AccessLevel::Private:
     case AccessLevel::FilePrivate:
+      // Compiled in partitions, another partition may use it.
+      if (fgc::isPartitionMode())
+        return (definition ? SILLinkage::Hidden : SILLinkage::HiddenExternal);
       return SILLinkage::Private;
     case AccessLevel::Internal:
       return (definition ? SILLinkage::Hidden : SILLinkage::HiddenExternal);

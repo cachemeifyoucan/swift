@@ -17,6 +17,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/AST/Expr.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/AST/Type.h"
 #include "swift/SIL/AbstractionPattern.h"
 #define DEBUG_TYPE "libsil"
@@ -6036,9 +6037,20 @@ StringRef SILFunctionType::ABICompatibilityCheckResult::getMessage() const {
   llvm_unreachable("Covered switch isn't completely covered?!");
 }
 
+/// The context a function's types are lowered in: its module's, or,
+/// compiled in partitions (see FGCPartition.h), the file the function is
+/// declared in, as when that file is compiled. What it sees of an opaque
+/// type then doesn't depend on its partition.
+static const DeclContext *expansionContext(const SILFunction &f) {
+  if (fgc::isPartitionMode())
+    if (auto *DC = f.getDeclContext())
+      if (auto *SF = DC->getParentSourceFile())
+        return SF;
+  return f.getModule().getAssociatedContext();
+}
+
 TypeExpansionContext::TypeExpansionContext(const SILFunction &f)
-    : expansion(f.getResilienceExpansion()),
-      inContext(f.getModule().getAssociatedContext()),
+    : expansion(f.getResilienceExpansion()), inContext(expansionContext(f)),
       isContextWholeModule(f.getModule().isWholeModule()) {}
 
 CanSILFunctionType SILFunction::getLoweredFunctionTypeInContext() const {

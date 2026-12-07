@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/AST/IRGenRequests.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/FileUnit.h"
 #include "swift/AST/Module.h"
@@ -55,6 +56,11 @@ TinyPtrVector<FileUnit *> IRGenDescriptor::getFilesToEmit() const {
   // If we've been asked to emit a specific set of symbols, we don't emit any
   // whole files.
   if (SymbolsToEmit)
+    return {};
+
+  // A partition (-swift-fgc-emit-units) emits its units' SIL only: the
+  // files' type-level output is theirs.
+  if (fgc::unitsToEmit(getParentModule()->getASTContext()))
     return {};
 
   // For a whole module, we emit IR for all files.
