@@ -49,6 +49,7 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/IntrusiveRefCntPtr.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CAS/ActionCache.h"
 #include "llvm/CAS/BuiltinUnifiedCASDatabases.h"
@@ -532,11 +533,6 @@ bool CompilerInstance::setupCompileJobBaseKeyIfNeeded(
   if (!getInvocation().requiresCAS())
     return false;
 
-  // Reading a slice from the CAS doesn't cache the compile.
-  const auto &CASOpts = getInvocation().getCASOptions();
-  if (!CASOpts.FGCSliceRoot.empty() && !CASOpts.EnableCaching)
-    return false;
-
   // create baseline key.
   auto BaseKey = createCompileJobBaseCacheKey(*CAS, Args, BaseFS);
   if (!BaseKey) {
@@ -748,7 +744,13 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
   }
 
   if (Invocation.getCASOptions().requireCASFS()) {
-    if (Invocation.getCASOptions().HasImmutableFileSystem) {
+    if (Invocation.getCASOptions().HasImmutableFileSystem &&
+        CASOpts.ClangIncludeTree.empty() &&
+        CASOpts.ClangIncludeTreeFileList.empty()) {
+      // A slice compile without an include tree: nothing but the slice, which
+      // is laid over this below.
+      SourceMgr.setFileSystem(new llvm::vfs::InMemoryFileSystem());
+    } else if (Invocation.getCASOptions().HasImmutableFileSystem) {
       // Set up CASFS as BaseFS.
       auto FS = createCASFileSystem(*CAS, CASOpts.ClangIncludeTree,
                                     CASOpts.ClangIncludeTreeFileList);
@@ -854,12 +856,36 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
       return reportError(Slice.takeError());
     llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> SliceFS =
         new llvm::vfs::InMemoryFileSystem();
+    llvm::StringSet<> SlicePaths;
     for (auto &File : Slice->Files) {
       SmallString<128> Path(CASOpts.FGCSliceDirectory);
       llvm::sys::path::append(Path, File.first);
+      SlicePaths.insert(Path);
       SliceFS->addFile(Path, 0,
                        llvm::MemoryBuffer::getMemBufferCopy(File.second, Path));
     }
+    // The inputs are the slice's files, all of them and only them.
+    llvm::StringSet<> InputPaths;
+    bool BadInputs = false;
+    for (const auto &Input :
+         Invocation.getFrontendOptions().InputsAndOutputs.getAllInputs()) {
+      InputPaths.insert(Input.getFileName());
+      if (!SlicePaths.contains(Input.getFileName())) {
+        Diagnostics.diagnose(SourceLoc(),
+                             diag::error_fgc_slice_input_not_in_slice,
+                             Input.getFileName());
+        BadInputs = true;
+      }
+    }
+    for (const auto &Path : SlicePaths) {
+      if (!InputPaths.contains(Path.getKey())) {
+        Diagnostics.diagnose(SourceLoc(), diag::error_fgc_slice_file_not_input,
+                             Path.getKey());
+        BadInputs = true;
+      }
+    }
+    if (BadInputs)
+      return true;
     SmallString<128> Exclusions(CASOpts.FGCSliceDirectory);
     llvm::sys::path::append(Exclusions, "exclusions.txt");
     SliceFS->addFile(Exclusions, 0,
