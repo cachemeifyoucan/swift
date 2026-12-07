@@ -53,6 +53,12 @@ struct DependencyCollector {
       /// (`-swift-fgc-record-declarations`). Not a dependency of the
       /// incremental build: files' enumerations skip it.
       Declaration,
+      /// A conformance lookup on the subject that found none: a conformance
+      /// any extension of it declares would change the answer. A body's
+      /// own references (fine-grained caching's per-function keys) need it;
+      /// files' enumerations skip it, which keeps swiftdeps as they are.
+      /// The references dump writes it as a `PotentialMember`.
+      AbsentConformance,
     } kind;
 
     DeclContext *subject;
@@ -69,6 +75,10 @@ struct DependencyCollector {
 
     static Reference potentialMember(DeclContext *subject) {
       return {Kind::PotentialMember, subject, DeclBaseName()};
+    }
+
+    static Reference absentConformance(DeclContext *subject) {
+      return {Kind::AbsentConformance, subject, DeclBaseName()};
     }
 
     static Reference topLevel(DeclBaseName name) {
@@ -136,6 +146,8 @@ public:
   /// These dependencies are most appropriate for protocol conformances,
   /// superclass constraints, and other requirements involving entire types.
   void addPotentialMember(DeclContext *subject);
+  /// Registers that a conformance lookup on \p subject found none.
+  void addAbsentConformance(DeclContext *subject);
   /// Registers a reference from the current dependency scope to a given
   /// top-level \p name.
   ///

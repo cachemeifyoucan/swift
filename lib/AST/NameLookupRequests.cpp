@@ -444,12 +444,24 @@ void ModuleQualifiedLookupRequest::writeDependencySink(
 void LookupConformanceRequest::writeDependencySink(
     evaluator::DependencyCollector &reqTracker,
     ProtocolConformanceRef lookupResult) const {
-  if (lookupResult.isInvalid() || !lookupResult.isConcrete())
-    return;
-
   auto &desc = std::get<0>(getStorage());
   auto *Adoptee = desc.Ty->getAnyNominal();
   if (!Adoptee)
+    return;
+
+  // None found: a conformance the type's declaration or any of its
+  // extensions declares would change the answer.
+  if (lookupResult.isInvalid()) {
+    reqTracker.addAbsentConformance(Adoptee);
+    if (evaluator::DependencyCollector::recordsDeclarations()) {
+      reqTracker.addDeclaration(Adoptee);
+      for (auto *ext : Adoptee->getExtensions())
+        if (!ext->getInherited().empty())
+          reqTracker.addDeclaration(ext);
+    }
+    return;
+  }
+  if (!lookupResult.isConcrete())
     return;
 
   // Decline to record lookups if the module in question has no incremental
