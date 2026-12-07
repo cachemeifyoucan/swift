@@ -133,6 +133,13 @@ static cl::opt<std::string> SaveIR(
     "save-ir", cl::Hidden,
     cl::desc("Save LLVM-IR to a file after LLVM optimizations"));
 
+static cl::opt<bool> IRBesideObject(
+    "swift-fgc-ir-beside-object", cl::Hidden,
+    cl::desc("When writing an object file, also write the LLVM bitcode it is "
+             "generated from, as -emit-bc would, beside it (the object's path "
+             "with the extension .bc): fine-grained caching keeps each "
+             "file's IR to merge freshly compiled functions into"));
+
 std::tuple<llvm::TargetOptions, std::string, std::vector<std::string>,
            std::string>
 swift::getIRTargetOptions(const IRGenOptions &Opts, ASTContext &Ctx,
@@ -933,6 +940,27 @@ bool swift::performLLVM(const IRGenOptions &Opts, DiagnosticEngine &Diags,
 
   performLLVMOptimizations(Opts, Diags, DiagMutex, Module, TargetMachine, FS,
                            OutputFile ? &OutputFile->getOS() : nullptr);
+
+  // The module code generation starts from is the one -emit-bc writes.
+  if (IRBesideObject && Opts.OutputKind == IRGenOutputKind::ObjectFile &&
+      !OutputFilename.empty() && OutputFilename != "-") {
+    SmallString<128> IRPath(OutputFilename);
+    llvm::sys::path::replace_extension(IRPath, "bc");
+    std::optional<llvm::vfs::OutputFile> IRFile;
+    if (auto E = Backend.createFile(IRPath, llvm::vfs::OutputConfig())
+                     .moveInto(IRFile)) {
+      diagnoseSync(Diags, DiagMutex, SourceLoc(), diag::error_opening_output,
+                   IRPath, toString(std::move(E)));
+      return true;
+    }
+    llvm::WriteBitcodeToFile(*Module, *IRFile,
+                             /*ShouldPreserveUseListOrder=*/false);
+    if (auto E = IRFile->keep()) {
+      diagnoseSync(Diags, DiagMutex, SourceLoc(), diag::error_closing_output,
+                   IRPath, toString(std::move(E)));
+      return true;
+    }
+  }
 
   if (Stats) {
     if (DiagMutex)
