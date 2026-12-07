@@ -591,6 +591,7 @@ private:
       record.embedsPosition.append(finder.kinds.begin(), finder.kinds.end());
     }
 
+    llvm::SmallSetVector<const Decl *, 16> readDecls;
     auto addReferences = [&](AbstractFunctionDecl *function) {
       Ctx.evaluator.enumerateReferencesForRequest(
           TypeCheckFunctionBodyRequest{function}, [&](const Reference &ref) {
@@ -598,8 +599,7 @@ private:
                 ref.kind == Reference::Kind::Tombstone)
               return;
             if (ref.kind == Reference::Kind::Declaration) {
-              if (auto read = location(ref.getDeclaration()->getLoc()))
-                record.reads.push_back(*read);
+              readDecls.insert(ref.getDeclaration());
               return;
             }
             // An absent conformance is a potential member: one entry.
@@ -619,6 +619,18 @@ private:
     for (auto *function : finder.functions)
       if (function->isBodyTypeChecked())
         addReferences(function);
+    // A declaration read brings the reads charged to it and to the
+    // declarations it is in (an extension's, for its members): what
+    // resolving their inheritance clauses for a conformance table found.
+    for (unsigned i = 0; i < readDecls.size(); ++i) {
+      const Decl *read = readDecls[i];
+      for (const Decl *D = read; D; D = D->getDeclContext()->getAsDecl())
+        for (const Decl *charged : Ctx.evaluator.getReadsChargedTo(D))
+          readDecls.insert(charged);
+    }
+    for (const Decl *decl : readDecls)
+      if (auto read = location(decl->getLoc()))
+        record.reads.push_back(*read);
     // (Sorted and made unique by `finish()`, so that the output doesn't
     // depend on the order in which they were recorded.)
     llvm::sort(record.reads);

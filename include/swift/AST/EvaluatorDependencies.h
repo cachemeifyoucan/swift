@@ -84,6 +84,13 @@ class DependencyRecorder {
                           DependencyCollector::Reference::Info>>>
       activeRequestReferences;
 
+  /// The declarations found while resolving a declaration's inheritance
+  /// clause for a conformance table, charged to it rather than to the
+  /// request that triggered building the table (any lookup into the type).
+  /// Whoever reads the declaration reads them too.
+  llvm::DenseMap<const Decl *, llvm::SmallSetVector<const Decl *, 4>>
+      chargedReads;
+
 #ifndef NDEBUG
   /// Used to catch places where a request's writeDependencySink() method
   /// kicks off another request, which would break invariants, so we
@@ -121,6 +128,15 @@ public:
   /// Clear the recorded dependencies of a request, if any.
   template<typename Request>
   void clearRequest(const Request &req);
+
+  /// Until the matching \c endChargingReadsTo, the declarations lookups find
+  /// are charged to \p decl, if read sets are recorded; other references
+  /// go to the active request as usual.
+  void beginChargingReadsTo(const Decl *decl);
+  void endChargingReadsTo(const Decl *decl);
+
+  /// The declarations found while charging reads to \p decl.
+  ArrayRef<const Decl *> getReadsChargedTo(const Decl *decl) const;
 
 private:
   /// Add an entry to the innermost set on the activeRequestReferences stack.

@@ -222,10 +222,15 @@ void ConformanceLookupTable::forEachInStage(ConformanceStage stage,
       }
     } else if (next->getParentSourceFile() ||
                next->getParentModule()->isBuiltinModule()) {
+      // Charged to the extension, as for the type's own clause.
       InvertibleProtocolSet inverses;
       bool anyObject = false;
-      for (const auto &found :
-               getDirectlyInheritedNominalTypeDecls(next, inverses, anyObject)) {
+      auto &evaluator = next->getASTContext().evaluator;
+      evaluator.beginChargingReadsTo(next);
+      auto inherited =
+          getDirectlyInheritedNominalTypeDecls(next, inverses, anyObject);
+      evaluator.endChargingReadsTo(next);
+      for (const auto &found : inherited) {
         if (auto proto = dyn_cast<ProtocolDecl>(found.Item))
           protocols.push_back(
               {proto, found.Loc, found.inheritedTypeRepr, found.attributes});
@@ -300,11 +305,17 @@ void ConformanceLookupTable::updateLookupTable(NominalTypeDecl *nominal,
     forEachInStage(
         stage, nominal,
         [&](NominalTypeDecl *nominal) {
-          // Get all of the protocols in the inheritance clause.
+          // Get all of the protocols in the inheritance clause. The lookups
+          // resolving it are the type's reads, not those of whatever lookup
+          // into the type built the table.
           InvertibleProtocolSet inverses;
           bool anyObject = false;
-          for (const auto &found :
-                  getDirectlyInheritedNominalTypeDecls(nominal, inverses, anyObject)) {
+          auto &evaluator = nominal->getASTContext().evaluator;
+          evaluator.beginChargingReadsTo(nominal);
+          auto inherited =
+              getDirectlyInheritedNominalTypeDecls(nominal, inverses, anyObject);
+          evaluator.endChargingReadsTo(nominal);
+          for (const auto &found : inherited) {
             auto proto = dyn_cast<ProtocolDecl>(found.Item);
             if (!proto)
               continue;

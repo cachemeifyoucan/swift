@@ -213,6 +213,36 @@ void evaluator::DependencyCollector::addDeclaration(const Decl *decl) {
   return parent.recordDependency(Reference::declaration(decl));
 }
 
+void evaluator::DependencyRecorder::beginChargingReadsTo(const Decl *decl) {
+  if (!shouldRecord || !RecordDeclarations)
+    return;
+  activeRequestReferences.push_back({});
+}
+
+void evaluator::DependencyRecorder::endChargingReadsTo(const Decl *decl) {
+  if (!shouldRecord || !RecordDeclarations)
+    return;
+  auto recorded = std::move(activeRequestReferences.back());
+  activeRequestReferences.pop_back();
+  auto &charged = chargedReads[decl];
+  for (const auto &ref : recorded) {
+    if (ref.kind == DependencyCollector::Reference::Kind::Declaration) {
+      if (ref.getDeclaration() != decl)
+        charged.insert(ref.getDeclaration());
+    } else if (!activeRequestReferences.empty()) {
+      activeRequestReferences.back().insert(ref);
+    }
+  }
+}
+
+ArrayRef<const Decl *>
+evaluator::DependencyRecorder::getReadsChargedTo(const Decl *decl) const {
+  auto found = chargedReads.find(decl);
+  if (found == chargedReads.end())
+    return {};
+  return found->second.getArrayRef();
+}
+
 void evaluator::DependencyCollector::addPotentialMember(DeclContext *subject) {
   assert(subject->isTypeContext());
   return parent.recordDependency(Reference::potentialMember(subject));
