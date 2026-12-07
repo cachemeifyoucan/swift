@@ -54,11 +54,11 @@ func user(_ box: Box) -> Int {
 // CHECK-NEXT: "context": "Box",
 // CHECK: "silNames": [
 // CHECK-NEXT: "$s4Refs3BoxV7tripledSivg"
+// CHECK: "name": "IntegerLiteralType"
 // CHECK: "name": "value",
 // CHECK-NEXT: "subject": {
 // CHECK-NEXT: "module": "Refs",
 // CHECK-NEXT: "type": "Box",
-// CHECK: "name": "IntegerLiteralType"
 
 // A body that only uses its parameters depends only on its signature.
 // CHECK-LABEL: "name": "helper(_:)",
@@ -91,10 +91,11 @@ func user(_ box: Box) -> Int {
 // CHECK: "references"
 
 // Member lookups are recorded for the type and for the extension the member
-// was found in.
+// was found in. (References are sorted: top-level ones first.)
 // CHECK-LABEL: "name": "user(_:)",
 // CHECK-NEXT: "kind": "Func",
 // CHECK: "mangled": "$s4Refs4userySiAA3BoxVF",
+// CHECK: "name": "helper"{{$}}
 // CHECK: "name": "tripled",
 // CHECK-NEXT: "subject": {
 // CHECK-NEXT: "module": "Refs",
@@ -104,4 +105,26 @@ func user(_ box: Box) -> Int {
 // CHECK-NEXT: "module": "Refs",
 // CHECK-NEXT: "type": "Box",
 // CHECK: "extension": {
-// CHECK: "name": "helper"{{$}}
+
+// The lookups in the bodies of a local type's members, which are checked by
+// requests of their own, are the enclosing function's.
+// CHECK-LABEL: "name": "withLocalType()",
+// CHECK: "name": "plus",
+// CHECK-NEXT: "subject": {
+// CHECK-NEXT: "module": "Refs",
+// CHECK-NEXT: "type": "Spec"
+struct Spec {
+  static var plus: Spec { Spec() }
+}
+
+func withLocalType() -> Spec {
+  enum Kind {
+    case plus
+    var spec: Spec {
+      switch self {
+      case .plus: .plus
+      }
+    }
+  }
+  return Kind.plus.spec
+}
