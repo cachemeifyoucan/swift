@@ -198,6 +198,17 @@ public:
   /// Emit GraphViz output visualizing the request graph.
   void emitRequestEvaluatorGraphViz(llvm::StringRef graphVizPath);
 
+  /// See \c DependencyRecorder::beginChargingReadsTo.
+  void beginChargingReadsTo(const Decl *decl) {
+    recorder.beginChargingReadsTo(decl);
+  }
+  void endChargingReadsTo(const Decl *decl) {
+    recorder.endChargingReadsTo(decl);
+  }
+  ArrayRef<const Decl *> getReadsChargedTo(const Decl *decl) const {
+    return recorder.getReadsChargedTo(decl);
+  }
+
   /// Set the unified stats reporter through which evaluated-request
   /// statistics will be recorded.
   void setStatsReporter(UnifiedStatsReporter *stats) { this->stats = stats; }
