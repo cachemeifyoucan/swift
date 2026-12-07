@@ -369,6 +369,7 @@ void DirectLookupRequest::writeDependencySink(
   // This gets us a dependency not just on `Foo.bar` but on `extension Foo.bar`.
   for (const auto *member : result) {
     tracker.addUsedMember(member->getDeclContext(), desc.Name.getBaseName());
+    tracker.addDeclaration(member);
   }
   tracker.addUsedMember(desc.DC, desc.Name.getBaseName());
 }
@@ -389,6 +390,8 @@ void LookupInModuleRequest::writeDependencySink(
   if (module->isMainModule() || module->hasIncrementalInfo()) {
     reqTracker.addTopLevelName(member.getBaseName());
   }
+  for (auto *decl : l)
+    reqTracker.addDeclaration(decl);
 }
 
 void swift::simple_display(llvm::raw_ostream &out,
@@ -430,6 +433,8 @@ void ModuleQualifiedLookupRequest::writeDependencySink(
   if (module->isMainModule() || module->hasIncrementalInfo()) {
     reqTracker.addTopLevelName(member.getBaseName());
   }
+  for (auto *decl : l)
+    reqTracker.addDeclaration(decl);
 }
 
 //----------------------------------------------------------------------------//
@@ -454,6 +459,8 @@ void LookupConformanceRequest::writeDependencySink(
   if (module->isMainModule() || module->hasIncrementalInfo()) {
     reqTracker.addPotentialMember(Adoptee);
   }
+  // The declaration or extension declaring the conformance.
+  reqTracker.addDeclaration(conformance->getDeclContext()->getAsDecl());
 }
 
 //----------------------------------------------------------------------------//
@@ -465,6 +472,8 @@ void UnqualifiedLookupRequest::writeDependencySink(
     const LookupResult &res) const {
   auto &desc = std::get<0>(getStorage());
   track.addTopLevelName(desc.Name.getBaseName());
+  for (const auto &result : res)
+    track.addDeclaration(result.getValueDecl());
 }
 
 //----------------------------------------------------------------------------//

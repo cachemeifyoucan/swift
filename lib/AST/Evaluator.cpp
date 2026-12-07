@@ -15,6 +15,8 @@
 //
 //===----------------------------------------------------------------------===//
 #include "swift/AST/Evaluator.h"
+#include "swift/AST/Decl.h"
+#include "llvm/Support/CommandLine.h"
 #include "swift/AST/DeclContext.h"
 #include "swift/AST/DiagnosticEngine.h"
 #include "swift/AST/DiagnosticsSema.h"
@@ -195,6 +197,22 @@ void evaluator::DependencyCollector::addUsedMember(DeclContext *subject,
   return parent.recordDependency(Reference::usedMember(subject, name));
 }
 
+static llvm::cl::opt<bool> RecordDeclarations(
+    "swift-fgc-record-declarations", llvm::cl::Hidden,
+    llvm::cl::desc("Record the source declarations lookups find, as the "
+                   "requests' references: fine-grained caching's read sets"));
+
+bool evaluator::DependencyCollector::recordsDeclarations() {
+  return RecordDeclarations;
+}
+
+void evaluator::DependencyCollector::addDeclaration(const Decl *decl) {
+  if (!RecordDeclarations || !decl ||
+      !decl->getDeclContext()->getParentSourceFile())
+    return;
+  return parent.recordDependency(Reference::declaration(decl));
+}
+
 void evaluator::DependencyCollector::addPotentialMember(DeclContext *subject) {
   assert(subject->isTypeContext());
   return parent.recordDependency(Reference::potentialMember(subject));
@@ -225,6 +243,10 @@ void evaluator::DependencyRecorder::enumerateReferencesInFile(
     case DependencyCollector::Reference::Kind::TopLevel:
     case DependencyCollector::Reference::Kind::Dynamic:
       f(ref);
+      break;
+    case DependencyCollector::Reference::Kind::Declaration:
+      // Not a dependency of the incremental build.
+      break;
     }
   }
 }

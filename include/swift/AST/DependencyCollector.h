@@ -23,6 +23,7 @@
 
 namespace swift {
 
+class Decl;
 class DeclContext;
 
 namespace evaluator {
@@ -48,6 +49,10 @@ struct DependencyCollector {
       PotentialMember,
       TopLevel,
       Dynamic,
+      /// A declaration a lookup found, for fine-grained caching's read sets
+      /// (`-swift-fgc-record-declarations`). Not a dependency of the
+      /// incremental build: files' enumerations skip it.
+      Declaration,
     } kind;
 
     DeclContext *subject;
@@ -72,6 +77,19 @@ struct DependencyCollector {
 
     static Reference dynamic(DeclBaseName name) {
       return {Kind::Dynamic, nullptr, name};
+    }
+
+    /// The declaration is kept where the subject is: a `Decl` isn't always a
+    /// `DeclContext`, so read it with `getDeclaration()` only.
+    static Reference declaration(const Decl *decl) {
+      return {Kind::Declaration,
+              reinterpret_cast<DeclContext *>(const_cast<Decl *>(decl)),
+              DeclBaseName()};
+    }
+
+    const Decl *getDeclaration() const {
+      assert(kind == Kind::Declaration);
+      return reinterpret_cast<const Decl *>(subject);
     }
 
   public:
@@ -130,6 +148,13 @@ public:
   /// A dynamic lookup dependency is a special kind of member dependency on
   /// a name that is found by \c AnyObject lookup.
   void addDynamicLookupName(DeclBaseName name);
+
+  /// Registers that a lookup found \p decl, if read sets are recorded
+  /// (`-swift-fgc-record-declarations`) and it is in a source file.
+  void addDeclaration(const Decl *decl);
+
+  /// Whether read sets are recorded.
+  static bool recordsDeclarations();
 
 public:
   /// Retrieves the dependency recorder that created this dependency collector.
