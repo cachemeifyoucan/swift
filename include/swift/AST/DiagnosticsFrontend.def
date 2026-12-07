@@ -564,6 +564,11 @@ GROUPED_ERROR(error_fgc_slice_input_not_in_slice, CompilationCaching, none,
               "input '%0' isn't a file of the slice", (StringRef))
 GROUPED_ERROR(error_fgc_slice_file_not_input, CompilationCaching, none,
               "the slice's file '%0' isn't an input", (StringRef))
+ERROR(error_fgc_read_outside_slice, none,
+      "the body of '%0' reads %1 (%2:%3), which isn't in its own slice",
+      (StringRef, StringRef, StringRef, unsigned))
+ERROR(error_fgc_unit_items, none, "unit item table '%0': %1",
+      (StringRef, StringRef))
 
 ERROR(error_gen_reproducer_not_caching, none, "-gen-reproducer only supports swift caching (-cache-compile-job)", ())
 ERROR(error_cannot_create_reproducer_dir, none, "failed to create reproducer directory '%0': %1", (StringRef, StringRef))

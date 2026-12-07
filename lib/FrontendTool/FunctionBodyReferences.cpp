@@ -35,6 +35,8 @@
 #include "swift/AST/ActorIsolation.h"
 #include "swift/AST/Decl.h"
 #include "swift/AST/DiagnosticsCommon.h"
+#include "swift/AST/DiagnosticsFrontend.h"
+#include "swift/AST/DependencyCollector.h"
 #include "swift/AST/SourceFile.h"
 #include "swift/AST/StorageImpl.h"
 #include "swift/AST/TypeCheckRequests.h"
@@ -49,6 +51,8 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/LEB128.h"
 #include "llvm/Support/raw_ostream.h"
@@ -183,6 +187,81 @@ const AbstractFunctionDecl *owningFunction(const DeclContext *DC) {
   return owner;
 }
 
+static llvm::cl::opt<std::string> UnitItemsPath(
+    "swift-fgc-unit-items", llvm::cl::Hidden,
+    llvm::cl::desc(
+        "A grouped slice compile's item table: check that each unit's reads "
+        "(-swift-fgc-record-declarations) are in its own slice. Lines "
+        "'item <file> <first line> <last line>', the compiled slice's items, "
+        "numbered from 0 in order, and 'unit <first SIL name> <item>...', "
+        "each unit's own"));
+
+/// A grouped slice compile's items, and each unit's own
+/// (`-swift-fgc-unit-items`).
+struct UnitItems {
+  struct Item {
+    std::string file;
+    unsigned first, last;
+  };
+  std::vector<Item> items;
+  llvm::StringMap<std::vector<unsigned>> byFile;
+  llvm::StringMap<llvm::DenseSet<unsigned>> units;
+
+  /// The smallest item of \p file containing \p line.
+  std::optional<unsigned> innermost(StringRef file, unsigned line) const {
+    auto found = byFile.find(file);
+    if (found == byFile.end())
+      return std::nullopt;
+    std::optional<unsigned> best;
+    for (unsigned index : found->second) {
+      const Item &item = items[index];
+      if (item.first <= line && line <= item.last &&
+          (!best || item.last - item.first <
+                        items[*best].last - items[*best].first))
+        best = index;
+    }
+    return best;
+  }
+
+  /// Reads the table through the compile's file system (a sealed compile's
+  /// is the CAS).
+  static llvm::Expected<UnitItems> load(SourceManager &SM, StringRef path) {
+    auto buffer = SM.getFileSystem()->getBufferForFile(path);
+    if (!buffer)
+      return llvm::createStringError(buffer.getError(), "can't read it");
+    UnitItems table;
+    SmallVector<StringRef, 0> lines;
+    (*buffer)->getBuffer().split(lines, '\n', -1, /*KeepEmpty=*/false);
+    for (StringRef line : lines) {
+      SmallVector<StringRef, 8> words;
+      line.split(words, ' ', -1, /*KeepEmpty=*/false);
+      auto bad = [&] {
+        return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                       "bad line '" + line + "'");
+      };
+      if (words.size() == 4 && words[0] == "item") {
+        Item item{words[1].str(), 0, 0};
+        if (words[2].getAsInteger(10, item.first) ||
+            words[3].getAsInteger(10, item.last))
+          return bad();
+        table.byFile[item.file].push_back(table.items.size());
+        table.items.push_back(std::move(item));
+      } else if (words.size() >= 2 && words[0] == "unit") {
+        auto &own = table.units[words[1]];
+        for (StringRef word : llvm::drop_begin(words, 2)) {
+          unsigned index;
+          if (word.getAsInteger(10, index))
+            return bad();
+          own.insert(index);
+        }
+      } else {
+        return bad();
+      }
+    }
+    return table;
+  }
+};
+
 /// Where something is: a buffer identifier and an offset.
 struct LocationRecord {
   std::string file;
@@ -251,6 +330,8 @@ class FunctionBodyReferenceCollector {
   /// SILGen; null if SIL wasn't generated.
   const llvm::DenseMap<const AbstractFunctionDecl *,
                        llvm::SmallSetVector<StringRef, 4>> *Positions;
+  /// A grouped compile's item table, to check its units' reads against.
+  const UnitItems *Items = nullptr;
 
   /// Every distinct reference, made once: by its kind, subject, and name.
   std::deque<ReferenceRecord> table;
@@ -417,6 +498,44 @@ public:
                                      *positions)
       : Ctx(ctx), SM(ctx.SourceMgr), Layout(layout), Names(names),
         Positions(positions) {}
+
+  void checkReadsAgainst(const UnitItems *items) { Items = items; }
+
+  /// A unit of a grouped compile reads only what its own slice has: the
+  /// innermost item of the compiled slice holding each declaration it read
+  /// is one of its own.
+  void checkReads(AbstractFunctionDecl *AFD, StringRef unit,
+                  ArrayRef<const Decl *> reads) {
+    auto own = Items->units.find(unit);
+    if (own == Items->units.end())
+      return;
+    for (const Decl *decl : reads) {
+      SourceLoc loc = decl->getLoc();
+      if (loc.isInvalid())
+        continue;
+      unsigned bufferID = SM.findBufferContainingLoc(loc);
+      StringRef file =
+          llvm::sys::path::filename(SM.getIdentifierForBuffer(bufferID));
+      unsigned line = SM.getLineAndColumnInBuffer(loc, bufferID).first;
+      auto item = Items->innermost(file, line);
+      if (!item || own->second.contains(*item))
+        continue;
+      std::string what;
+      llvm::raw_string_ostream os(what);
+      if (auto *ext = dyn_cast<ExtensionDecl>(decl)) {
+        os << "an extension of '";
+        ext->getExtendedType().print(os);
+        os << "'";
+      } else if (auto *value = dyn_cast<ValueDecl>(decl)) {
+        os << Decl::getDescriptiveKindName(decl->getDescriptiveKind()) << " '"
+           << value->getName() << "'";
+      } else {
+        os << Decl::getDescriptiveKindName(decl->getDescriptiveKind());
+      }
+      Ctx.Diags.diagnose(AFD->getLoc(), diag::error_fgc_read_outside_slice,
+                         unit, what, file, line);
+    }
+  }
 
   /// Collects the units of \p SF, the functions and accessors that were
   /// written in its buffer.
@@ -631,6 +750,8 @@ private:
     for (const Decl *decl : readDecls)
       if (auto read = location(decl->getLoc()))
         record.reads.push_back(*read);
+    if (Items && !record.silNames.empty())
+      checkReads(AFD, record.silNames.front(), readDecls.getArrayRef());
     // (Sorted and made unique by `finish()`, so that the output doesn't
     // depend on the order in which they were recorded.)
     llvm::sort(record.reads);
@@ -984,6 +1105,19 @@ void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
 
   FunctionBodyReferenceCollector collector(ctx, layout, names,
                                            names.empty() ? nullptr : &positions);
+  std::optional<UnitItems> items;
+  if (!UnitItemsPath.empty()) {
+    if (!evaluator::DependencyCollector::recordsDeclarations()) {
+      ctx.Diags.diagnose(SourceLoc(), diag::error_fgc_unit_items, UnitItemsPath,
+                         "needs -swift-fgc-record-declarations");
+    } else if (auto loaded = UnitItems::load(ctx.SourceMgr, UnitItemsPath)) {
+      items = std::move(*loaded);
+      collector.checkReadsAgainst(&*items);
+    } else {
+      ctx.Diags.diagnose(SourceLoc(), diag::error_fgc_unit_items, UnitItemsPath,
+                         toString(loaded.takeError()));
+    }
+  }
   for (auto *SF : files)
     collector.collectFile(*SF);
   collector.finish();
