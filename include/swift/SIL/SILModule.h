@@ -674,6 +674,13 @@ public:
     return AssociatedDeclContext;
   }
 
+  /// Whether \p DC is in the context this module is compiled for, which
+  /// lets passes assume they see everything a private declaration of it can
+  /// be used from. Compiled in partitions (see FGCPartition.h), a module's
+  /// functions come from any of its files; a private declaration is used
+  /// only from its own file, so any file of the module counts.
+  bool isInAssociatedContext(const DeclContext *DC) const;
+
   /// Returns true if this SILModule really contains the whole module, i.e.
   /// optimizations can assume that they see the whole module.
   bool isWholeModule() const {

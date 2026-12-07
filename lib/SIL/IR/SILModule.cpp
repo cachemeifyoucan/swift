@@ -13,6 +13,7 @@
 #define DEBUG_TYPE "sil-module"
 
 #include "swift/SIL/SILModule.h"
+#include "swift/SIL/FGCPartition.h"
 #include "Linker.h"
 #include "swift/AST/ASTMangler.h"
 #include "swift/AST/Decl.h"
@@ -1024,6 +1025,13 @@ bool SILModule::isNoReturnBuiltinOrIntrinsic(Identifier Name) {
   case BuiltinValueKind::ErrorInMain:
     return true;
   }
+}
+
+bool SILModule::isInAssociatedContext(const DeclContext *DC) const {
+  if (DC->isChildContextOf(getAssociatedContext()))
+    return true;
+  return fgc::isPartitionMode() && DC->getParentModule() == getSwiftModule() &&
+         DC->getParentSourceFile();
 }
 
 bool SILModule::

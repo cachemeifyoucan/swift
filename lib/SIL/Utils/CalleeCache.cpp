@@ -34,7 +34,7 @@ bool swift::calleesAreStaticallyKnowable(SILModule &module, ValueDecl *vd) {
   assert(isa<AbstractFunctionDecl>(vd) || isa<EnumElementDecl>(vd));
 
   // Only handle members defined within the SILModule's associated context.
-  if (!cast<DeclContext>(vd)->isChildContextOf(module.getAssociatedContext()))
+  if (!module.isInAssociatedContext(cast<DeclContext>(vd)))
     return false;
 
   if (vd->isDynamic()) {

@@ -73,6 +73,7 @@
 #include "swift/Migrator/Migrator.h"
 #include "swift/Option/Options.h"
 #include "swift/PrintAsClang/PrintAsClang.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/SILOptimizer/PassManager/Passes.h"
 #include "swift/Serialization/SerializationOptions.h"
 #include "swift/Serialization/SerializedModuleLoader.h"
@@ -2373,6 +2374,12 @@ static bool validateTBDIfNeeded(const CompilerInvocation &Invocation,
     if (mode == FrontendOptions::TBDValidationMode::None) {
       return false;
     }
+
+    // A partition's object (-swift-fgc-emit-units) has the units of any
+    // file, and a file's type-level output not its units: neither is a
+    // file's TBD, and their private declarations are hidden.
+    if (fgc::isPartitionMode())
+      return false;
 
     // Embedded Swift only validates the TBD when explicitly requested. It
     // always uses cross-module optimization, which can give strong

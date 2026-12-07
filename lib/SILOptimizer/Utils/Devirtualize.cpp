@@ -148,7 +148,7 @@ static bool isKnownFinalClass(ClassDecl *cd, SILModule &module,
     return true;
 
   // Only handle classes defined within the SILModule's associated context.
-  if (!cd->isChildContextOf(module.getAssociatedContext()))
+  if (!module.isInAssociatedContext(cd))
     return false;
 
   if (!cd->hasAccess())

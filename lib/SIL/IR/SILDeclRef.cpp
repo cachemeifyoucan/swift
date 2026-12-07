@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/SIL/SILDeclRef.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/ASTMangler.h"
 #include "swift/AST/AnyFunctionRef.h"
@@ -689,7 +690,11 @@ SILLinkage SILDeclRef::getDefinitionLinkage() const {
   auto privateLinkage = [&]() {
     // Private decls may still be serialized if they are e.g in an inlinable
     // function. In such a case, they receive shared linkage.
-    return isNotSerialized() ? SILLinkage::Private : SILLinkage::Shared;
+    if (!isNotSerialized())
+      return SILLinkage::Shared;
+    // Compiled in partitions, another partition may use it; its name is
+    // unique already (see FGCPartition.h).
+    return fgc::isPartitionMode() ? SILLinkage::Hidden : SILLinkage::Private;
   };
 
   // Prespecializations are public.

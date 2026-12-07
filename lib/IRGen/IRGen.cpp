@@ -41,6 +41,7 @@
 #include "swift/IRGen/IRGenSILPasses.h"
 #include "swift/IRGen/TBDGen.h"
 #include "swift/LLVMPasses/Passes.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/SIL/SILModule.h"
 #include "swift/SIL/SILRemarkStreamer.h"
 #include "swift/SILOptimizer/PassManager/PassManager.h"
@@ -1636,6 +1637,33 @@ getSymbolSourcesToEmit(const IRGenDescriptor &desc) {
 }
 } // end of anonymous namespace
 
+/// Compiled in partitions (see FGCPartition.h), a unit's code doesn't depend
+/// on what else its partition holds: a call to an always-inline function of
+/// the module's source files gets `noinline`, unless the function is the
+/// caller's own unit's (`fgc::isBodyVisible`).
+static void keepAlwaysInlineCallsInTheirUnits(SILModule &SILMod,
+                                              llvm::Module &module) {
+  llvm::StringMap<const SILFunction *> functions;
+  for (auto &F : SILMod)
+    functions[F.getName()] = &F;
+  for (auto &fn : module) {
+    auto caller = functions.find(fn.getName());
+    if (caller == functions.end())
+      continue;
+    for (auto &block : fn)
+      for (auto &inst : block) {
+        auto *call = dyn_cast<llvm::CallBase>(&inst);
+        auto *callee = call ? call->getCalledFunction() : nullptr;
+        if (!callee || !callee->hasFnAttribute(llvm::Attribute::AlwaysInline))
+          continue;
+        auto calleeFunction = functions.find(callee->getName());
+        if (calleeFunction != functions.end() &&
+            !fgc::isBodyVisible(*calleeFunction->second, *caller->second))
+          call->addFnAttr(llvm::Attribute::NoInline);
+      }
+  }
+}
+
 /// Generates LLVM IR, runs the LLVM passes and produces the output file.
 /// All this is done in a single thread.
 GeneratedModule IRGenRequest::evaluate(Evaluator &evaluator,
@@ -1758,6 +1786,9 @@ GeneratedModule IRGenRequest::evaluate(Evaluator &evaluator,
 
     if (!IGM.finalize())
       return GeneratedModule::null();
+
+    if (fgc::unitsToEmit(Ctx))
+      keepAlwaysInlineCallsInTheirUnits(*SILMod, *IGM.getModule());
 
     setModuleFlags(IGM);
   }

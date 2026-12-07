@@ -13,6 +13,7 @@
 #define DEBUG_TYPE "silgen"
 
 #include "ManagedValue.h"
+#include "swift/SIL/FGCPartition.h"
 #include "RValue.h"
 #include "SILGenFunction.h"
 #include "SILGenFunctionBuilder.h"
@@ -1397,7 +1398,7 @@ void SILGenModule::emitOrDelayFunction(SILDeclRef constant) {
   // generated C++ header may call implicit ones, such as synthesized accessors
   // and memberwise initializers.
   auto linkage = constant.getLinkage(ForDefinition);;
-  bool mayDelay = !EmitDelayedFunctionsEagerly &&
+  bool mayDelay = !EmitDelayedFunctionsEagerly && !fgc::isPartitionMode() &&
                   !constant.shouldBeEmittedForDebugger() &&
                   !constant.hasUserWrittenCode() &&
                   !constant.isDynamicallyReplaceable() &&
@@ -1715,6 +1716,10 @@ void SILGenModule::emitAbstractFuncDecl(AbstractFunctionDecl *AFD) {
 void SILGenModule::emitFunction(FuncDecl *fd) {
   assert(!shouldSkipDecl(fd));
 
+  // A unit a partition emits.
+  if (fgc::isExcludedUnit(getASTContext(), fd))
+    return;
+
   // A body-less '@specialized': prepare the specialized bodies it asks for.
   if (SpecializedAttr::isSpecializationDeclaration(fd)) {
     prepareSpecializationDeclaration(fd);
@@ -1795,6 +1800,10 @@ void SILGenModule::addGlobalVariable(VarDecl *global) {
 }
 
 void SILGenModule::emitConstructor(ConstructorDecl *decl) {
+  // A unit a partition emits.
+  if (fgc::isExcludedUnit(getASTContext(), decl))
+    return;
+
   // A body-less '@specialized': prepare the specialized bodies it asks for.
   if (SpecializedAttr::isSpecializationDeclaration(decl)) {
     prepareSpecializationDeclaration(decl);
@@ -1978,14 +1987,23 @@ void SILGenModule::emitDeallocatorImpl(SILDeclRef constant, SILFunction *f) {
 }
 
 void SILGenModule::emitDestructor(ClassDecl *cd, DestructorDecl *dd) {
-  emitAbstractFuncDecl(dd);
-  
+  // In partitions, a written deinit's entry points are a unit; the ivar
+  // destroyer is its class's, the file's type-level output.
+  bool emitEntryPoints = !fgc::isExcludedUnit(getASTContext(), dd);
+  bool emitTypeLevel = !fgc::unitsToEmit(getASTContext());
+
+  if (emitEntryPoints)
+    emitAbstractFuncDecl(dd);
+
   // Emit the ivar destroyer, if needed.
-  if (requiresIVarDestroyer(cd)) {
+  if (emitTypeLevel && requiresIVarDestroyer(cd)) {
     SILDeclRef ivarDestroyer(cd, SILDeclRef::Kind::IVarDestroyer);
     emitFunctionDefinition(ivarDestroyer,
                            getFunction(ivarDestroyer, ForDefinition));
   }
+
+  if (!emitEntryPoints)
+    return;
 
   // If the class would use the Objective-C allocator, only emit -dealloc.
   if (usesObjCAllocator(cd)) {
@@ -2020,6 +2038,10 @@ void SILGenModule::emitDestructor(ClassDecl *cd, DestructorDecl *dd) {
 void SILGenModule::emitMoveOnlyDestructor(NominalTypeDecl *cd,
                                           DestructorDecl *dd) {
   assert(!cd->canBeCopyable());
+
+  // A unit a partition emits.
+  if (fgc::isExcludedUnit(getASTContext(), dd))
+    return;
 
   emitAbstractFuncDecl(dd);
 
@@ -2471,6 +2493,47 @@ void SILGenModule::emitSourceFile(SourceFile *sf) {
   }
 }
 
+/// Calls \p body for the functions declared in \p D, its members' and
+/// storage's accessors included, but not those in function bodies (which
+/// are part of the function's unit).
+static void forEachDeclaredFunction(
+    Decl *D, llvm::function_ref<void(AbstractFunctionDecl *)> body) {
+  if (auto *AFD = dyn_cast<AbstractFunctionDecl>(D))
+    body(AFD);
+  if (auto *storage = dyn_cast<AbstractStorageDecl>(D))
+    for (auto *accessor : storage->getAllAccessors())
+      body(accessor);
+  if (auto *IDC = dyn_cast<IterableDeclContext>(D))
+    for (auto *member : IDC->getMembers())
+      forEachDeclaredFunction(member, body);
+}
+
+void SILGenModule::emitPartitionUnits(const llvm::StringSet<> &units) {
+  for (auto *file : M.getSwiftModule()->getFiles()) {
+    auto *SF = dyn_cast<SourceFile>(file);
+    if (!SF)
+      continue;
+    for (auto *D : SF->getTopLevelDecls()) {
+      forEachDeclaredFunction(D, [&](AbstractFunctionDecl *AFD) {
+        if (!fgc::isUnit(AFD) || !units.contains(fgc::unitName(AFD)) ||
+            shouldSkipDecl(AFD))
+          return;
+        if (auto *fd = dyn_cast<FuncDecl>(AFD)) {
+          emitFunction(fd);
+        } else if (auto *cd = dyn_cast<ConstructorDecl>(AFD)) {
+          emitConstructor(cd);
+        } else if (auto *dd = dyn_cast<DestructorDecl>(AFD)) {
+          auto *nominal = dd->getDeclContext()->getSelfNominalTypeDecl();
+          if (auto *cls = dyn_cast<ClassDecl>(nominal))
+            emitDestructor(cls, dd);
+          else
+            emitMoveOnlyDestructor(nominal, dd);
+        }
+      });
+    }
+  }
+}
+
 void SILGenModule::emitSymbolSource(SymbolSource Source) {
   switch (Source.kind) {
   case SymbolSource::Kind::SIL: {
@@ -2522,10 +2585,17 @@ ASTLoweringRequest::evaluate(Evaluator &evaluator,
       SGM.emitSymbolSource(std::move(Source));
   }
 
-  // Emit any whole-files needed.
-  for (auto file : desc.getFilesToEmit()) {
-    if (auto *nextSF = dyn_cast<SourceFile>(file))
-      SGM.emitSourceFile(nextSF);
+  if (auto *units = fgc::unitsToEmit(ctx);
+      units && isa<FileUnit *>(desc.context)) {
+    // A partition: its units, from any file of the module, instead of the
+    // primary file.
+    SGM.emitPartitionUnits(*units);
+  } else {
+    // Emit any whole-files needed.
+    for (auto file : desc.getFilesToEmit()) {
+      if (auto *nextSF = dyn_cast<SourceFile>(file))
+        SGM.emitSourceFile(nextSF);
+    }
   }
 
   // Also make sure to process any intermediate files that may contain SIL.

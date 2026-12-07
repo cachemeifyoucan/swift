@@ -133,6 +133,10 @@ public:
   /// Lazy entry point for Feature::LazyImmediate.
   void emitSymbolSource(SymbolSource Source);
 
+  /// Emits a partition's units (-swift-fgc-emit-units), from any file of
+  /// the module, and what they own.
+  void emitPartitionUnits(const llvm::StringSet<> &units);
+
   llvm::StringMap<std::pair<std::string, /*isWinner=*/bool>> FileIDsByFilePath;
 
   static DeclName getMagicFunctionName(SILDeclRef ref);

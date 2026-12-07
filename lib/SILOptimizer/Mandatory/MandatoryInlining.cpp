@@ -15,6 +15,7 @@
 #include "swift/AST/DiagnosticsSIL.h"
 #include "swift/Basic/Assertions.h"
 #include "swift/Basic/BlotSetVector.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/SIL/BasicBlockUtils.h"
 #include "swift/SIL/InstructionUtils.h"
 #include "swift/SIL/LinearLifetimeChecker.h"
@@ -806,6 +807,11 @@ getCalleeFunction(SILFunction *F, FullApplySite AI, bool &IsThick,
 
   // If we fail to load it, bail.
   if (CalleeFunction->empty())
+    return nullptr;
+
+  // Compiled in partitions, a function inlines only what its file's compile
+  // has the body of.
+  if (!fgc::isBodyVisible(*CalleeFunction, *F))
     return nullptr;
 
   if (!CalleeFunction->canBeInlinedIntoCaller(F->getSerializedKind())) {

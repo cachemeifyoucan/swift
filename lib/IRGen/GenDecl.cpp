@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/AST/ASTContext.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/AST/Attr.h"
 #include "swift/AST/Decl.h"
 #include "swift/AST/DiagnosticEngine.h"
@@ -1190,8 +1191,8 @@ static bool isLazilyEmittedFunction(SILFunction &f, SILModule &m) {
     return false;
 
   // Private functions are always the module's own.
-  if (EmitPrivateFunctionsEagerly && f.getLinkage() == SILLinkage::Private &&
-      f.isDefinition())
+  if ((EmitPrivateFunctionsEagerly || fgc::isPartitionMode()) &&
+      f.getLinkage() == SILLinkage::Private && f.isDefinition())
     return false;
 
   return true;
