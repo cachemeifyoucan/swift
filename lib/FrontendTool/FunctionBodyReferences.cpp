@@ -137,6 +137,24 @@ public:
   }
 };
 
+/// The functions declared in a body (local functions, and the methods and
+/// accessors of local types), whose bodies can be type-checked by requests of
+/// their own rather than as part of the enclosing body's.
+class NestedFunctionFinder : public ASTWalker {
+public:
+  llvm::SmallVector<AbstractFunctionDecl *, 4> functions;
+
+  MacroWalking getMacroWalkingBehavior() const override {
+    return MacroWalking::Expansion;
+  }
+
+  PreWalkAction walkToDeclPre(Decl *D) override {
+    if (auto *AFD = dyn_cast<AbstractFunctionDecl>(D))
+      functions.push_back(AFD);
+    return Action::Continue();
+  }
+};
+
 /// The function declaration whose body \p DC is in: the outermost function
 /// that isn't local.
 const AbstractFunctionDecl *owningFunction(const DeclContext *DC) {
@@ -356,11 +374,24 @@ private:
       record.embedsPosition.append(finder.kinds.begin(), finder.kinds.end());
     }
 
-    Ctx.evaluator.enumerateReferencesForRequest(
-        TypeCheckFunctionBodyRequest{AFD}, [&](const Reference &ref) {
-          if (auto r = reference(ref))
-            record.references.push_back(std::move(*r));
-        });
+    auto addReferences = [&](AbstractFunctionDecl *function) {
+      Ctx.evaluator.enumerateReferencesForRequest(
+          TypeCheckFunctionBodyRequest{function}, [&](const Reference &ref) {
+            if (auto r = reference(ref))
+              record.references.push_back(std::move(*r));
+          });
+    };
+    addReferences(AFD);
+    // The bodies of the functions declared in it are part of its unit, but
+    // can be checked separately (a local type's members are), recording
+    // their lookups for their own requests.
+    if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
+      NestedFunctionFinder nested;
+      body->walk(nested);
+      for (auto *function : nested.functions)
+        if (function->isBodyTypeChecked())
+          addReferences(function);
+    }
     // Sorted, so that the output doesn't depend on the order in which they
     // were recorded, and unique.
     llvm::sort(record.references);
