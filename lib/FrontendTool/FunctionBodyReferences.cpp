@@ -496,6 +496,7 @@ private:
       record.kind = "usedMember";
       break;
     case Kind::PotentialMember:
+    case Kind::AbsentConformance:
       record.kind = "potentialMember";
       break;
     case Kind::TopLevel:
@@ -601,8 +602,12 @@ private:
                 record.reads.push_back(*read);
               return;
             }
+            // An absent conformance is a potential member: one entry.
+            auto kind = ref.kind == Reference::Kind::AbsentConformance
+                            ? Reference::Kind::PotentialMember
+                            : ref.kind;
             record.collected.push_back(
-                intern(unsigned(ref.kind), ref.subject,
+                intern(unsigned(kind), ref.subject,
                        ref.name.getAsOpaquePointer(),
                        [&] { return *reference(ref); }));
           });

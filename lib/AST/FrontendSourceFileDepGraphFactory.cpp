@@ -85,7 +85,8 @@ DependencyKey::Builder DependencyKey::Builder::fromReference(
   case Kind::Tombstone:
     llvm_unreachable("Cannot enumerate dead reference!");
   case Kind::Declaration:
-    llvm_unreachable("files' enumerations skip declarations");
+  case Kind::AbsentConformance:
+    llvm_unreachable("files' enumerations skip these");
   case Kind::PotentialMember:
     return Builder{kind, aspect}.withContext(ref.subject->getAsDecl());
   case Kind::TopLevel:
@@ -520,7 +521,8 @@ private:
     case ReferenceKind::Tombstone:
       llvm_unreachable("Found invalid reference kind!");
     case ReferenceKind::Declaration:
-      llvm_unreachable("files' enumerations skip declarations");
+    case ReferenceKind::AbsentConformance:
+      llvm_unreachable("files' enumerations skip these");
     }
     llvm_unreachable("covered switch");
   }

@@ -218,6 +218,12 @@ void evaluator::DependencyCollector::addPotentialMember(DeclContext *subject) {
   return parent.recordDependency(Reference::potentialMember(subject));
 }
 
+void evaluator::DependencyCollector::addAbsentConformance(
+    DeclContext *subject) {
+  assert(subject->isTypeContext());
+  return parent.recordDependency(Reference::absentConformance(subject));
+}
+
 void evaluator::DependencyCollector::addTopLevelName(DeclBaseName name) {
   return parent.recordDependency(Reference::topLevel(name));
 }
@@ -245,7 +251,8 @@ void evaluator::DependencyRecorder::enumerateReferencesInFile(
       f(ref);
       break;
     case DependencyCollector::Reference::Kind::Declaration:
-      // Not a dependency of the incremental build.
+    case DependencyCollector::Reference::Kind::AbsentConformance:
+      // Not dependencies of the incremental build.
       break;
     }
   }
