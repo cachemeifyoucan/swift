@@ -918,11 +918,20 @@ static bool ParseCASArgs(CASOptions &Opts, ArgList &Args,
   if (!Opts.ClangIncludeTree.empty() || !Opts.ClangIncludeTreeFileList.empty())
     Opts.HasImmutableFileSystem = true;
 
+  // A slice compile reads the slice and the CAS only: it is cached, and its
+  // file system is the include tree's (if any) under the slice's.
+  if (const Arg *A = Args.getLastArg(OPT_fgc_slice_root)) {
+    if (!Opts.EnableCaching) {
+      Diags.diagnose(SourceLoc(), diag::error_fgc_slice_root_needs_caching);
+      return true;
+    }
+    Opts.FGCSliceRoot = A->getValue();
+    Opts.HasImmutableFileSystem = true;
+  }
+
   for (const auto &Mapping : FrontendOpts.CacheReplayPrefixMap)
     Opts.ScannerMappedPrefixes.push_back(Mapping.first);
 
-  if (const Arg *A = Args.getLastArg(OPT_fgc_slice_root))
-    Opts.FGCSliceRoot = A->getValue();
   if (const Arg *A = Args.getLastArg(OPT_fgc_slice_directory))
     Opts.FGCSliceDirectory = A->getValue();
 

@@ -74,7 +74,8 @@ public:
 
   /// The ID of the root object of a slice (for fine-grained caching) to read
   /// the source files from: SwiftSyntaxCAS syntax trees, which appear as the
-  /// files of FGCSliceDirectory.
+  /// files of FGCSliceDirectory, and are the compile's inputs. Only with
+  /// caching: the compile sees the slice and the CAS, nothing else.
   std::string FGCSliceRoot;
   std::string FGCSliceDirectory = "/fgc-slice";
 
@@ -91,7 +92,8 @@ public:
   bool requireCASFS() const {
     return (EnableCaching || CASFSInputOverlay) &&
            (!ClangIncludeTree.empty() || !ClangIncludeTreeFileList.empty() ||
-            !InputFileKey.empty() || !BridgingHeaderPCHCacheKey.empty());
+            !InputFileKey.empty() || !BridgingHeaderPCHCacheKey.empty() ||
+            !FGCSliceRoot.empty());
   }
 
   /// Return a hash code of any components from these options that should

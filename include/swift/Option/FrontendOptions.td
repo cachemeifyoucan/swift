@@ -1709,11 +1709,14 @@ def clang_include_tree_filelist: Separate<["-"], "clang-include-tree-filelist">,
   HelpText<"Clang Include Tree FileList CASID">, MetaVarName<"<cas-id>">;
 } // end let Flags = [FrontendOption, NoDriverOption, HelpHidden, ArgumentIsCASID]
 
+let Flags = [FrontendOption, NoDriverOption, ArgumentIsCASID] in
 def fgc_slice_root: Separate<["-"], "fgc-slice-root">,
   MetaVarName<"<cas-id>">,
-  HelpText<"Read the source files of the slice whose root object is <cas-id> "
-           "from the CAS: its files are in -fgc-slice-directory, and "
-           "exclusions.txt there names what it left out">;
+  HelpText<"Compile the slice whose root object is <cas-id>, a cached "
+           "compile (-cache-compile-job) whose key the root is part of: the "
+           "inputs are its files, in -fgc-slice-directory, and the compile "
+           "sees nothing else but the CAS (exclusions.txt there names what "
+           "the slice left out)">;
 def fgc_slice_directory: Separate<["-"], "fgc-slice-directory">,
   MetaVarName<"<path>">,
   HelpText<"The directory the files of -fgc-slice-root appear in (default: "

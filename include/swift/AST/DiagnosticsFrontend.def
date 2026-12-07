@@ -557,6 +557,13 @@ GROUPED_ERROR(error_replay_cached_diag, CompilationCaching, none, "failed to rep
 GROUPED_ERROR(error_load_input_from_cas, CompilationCaching, none, "failed to load input '%0' from CAS", (StringRef))
 
 GROUPED_ERROR(error_wrong_input_num_for_input_file_key, CompilationCaching, none, "-input-file-key only support one input file", ())
+GROUPED_ERROR(error_fgc_slice_root_needs_caching, CompilationCaching, none,
+              "-fgc-slice-root needs -cache-compile-job: a slice compile sees "
+              "only the slice and the CAS", ())
+GROUPED_ERROR(error_fgc_slice_input_not_in_slice, CompilationCaching, none,
+              "input '%0' isn't a file of the slice", (StringRef))
+GROUPED_ERROR(error_fgc_slice_file_not_input, CompilationCaching, none,
+              "the slice's file '%0' isn't an input", (StringRef))
 
 ERROR(error_gen_reproducer_not_caching, none, "-gen-reproducer only supports swift caching (-cache-compile-job)", ())
 ERROR(error_cannot_create_reproducer_dir, none, "failed to create reproducer directory '%0': %1", (StringRef, StringRef))
