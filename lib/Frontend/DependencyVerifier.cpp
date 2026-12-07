@@ -379,6 +379,8 @@ bool DependencyVerifier::constructObligations(const SourceFile *SF,
     case NodeKind::Empty:
     case NodeKind::Tombstone:
       llvm_unreachable("Cannot enumerate dead dependency!");
+    case NodeKind::Declaration:
+      llvm_unreachable("files' enumerations skip declarations");
 
     case NodeKind::PotentialMember: {
       auto key = copyQualifiedTypeName(Ctx, reference.subject->getSelfNominalTypeDecl());

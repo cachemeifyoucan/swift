@@ -362,6 +362,8 @@ static void countASTStats(UnifiedStatsReporter &Stats,
       case NodeKind::Empty:
       case NodeKind::Tombstone:
         llvm_unreachable("Cannot enumerate dead dependency!");
+      case NodeKind::Declaration:
+        llvm_unreachable("files' enumerations skip declarations");
       case NodeKind::TopLevel:
         C.NumReferencedTopLevelNames += 1;
         return;

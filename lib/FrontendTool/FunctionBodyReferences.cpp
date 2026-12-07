@@ -236,6 +236,9 @@ struct FunctionRecord {
   std::vector<unsigned> collected;
   /// Its `layout` references, as the table's indices.
   std::vector<unsigned> layout;
+  /// The source declarations its lookups found (`Declaration` references,
+  /// with `-swift-fgc-record-declarations`): its read set, by location.
+  std::vector<LocationRecord> reads;
 };
 
 /// Collects the units of source files and their references.
@@ -501,6 +504,8 @@ private:
     case Kind::Dynamic:
       record.kind = "dynamic";
       break;
+    case Kind::Declaration:
+      llvm_unreachable("declarations are reads, not references");
     }
     record.nameID = nameID(ref.name);
     record.name = nameStrings[record.nameID];
@@ -591,6 +596,11 @@ private:
             if (ref.kind == Reference::Kind::Empty ||
                 ref.kind == Reference::Kind::Tombstone)
               return;
+            if (ref.kind == Reference::Kind::Declaration) {
+              if (auto read = location(ref.getDeclaration()->getLoc()))
+                record.reads.push_back(*read);
+              return;
+            }
             record.collected.push_back(
                 intern(unsigned(ref.kind), ref.subject,
                        ref.name.getAsOpaquePointer(),
@@ -606,6 +616,13 @@ private:
         addReferences(function);
     // (Sorted and made unique by `finish()`, so that the output doesn't
     // depend on the order in which they were recorded.)
+    llvm::sort(record.reads);
+    record.reads.erase(std::unique(record.reads.begin(), record.reads.end(),
+                                   [](const LocationRecord &a,
+                                      const LocationRecord &b) {
+                                     return !(a < b) && !(b < a);
+                                   }),
+                       record.reads.end());
 
     // The types the body's SIL uses, if SIL was generated.
     auto found = Layout.find(AFD);
@@ -656,6 +673,11 @@ void writeJSON(llvm::raw_ostream &os, StringRef module,
             J.attributeArray("embedsPosition", [&] {
               for (auto kind : function.embedsPosition)
                 J.value(kind);
+            });
+          if (!function.reads.empty())
+            J.attributeArray("reads", [&] {
+              for (const auto &read : function.reads)
+                J.object([&] { writeLocation(J, read); });
             });
           J.attributeArray("references", [&] {
             for (auto *reference : function.references) {
