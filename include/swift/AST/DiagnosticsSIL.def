@@ -27,6 +27,9 @@ WARNING(return_borrowing_switch_binding,none,
         "consume for compatibility for now, but this will require an explicit "
         "'switch consume' in the future", ())
 
+ERROR(fgc_position_not_given,none,
+      "the code of '%0' embeds its position (%1), but its slice doesn't give "
+      "it one", (StringRef, StringRef))
 ERROR(bridging_module_missing,none,
       "unable to find module '%0' for implicit conversion function '%0.%1'",
       (StringRef, StringRef))

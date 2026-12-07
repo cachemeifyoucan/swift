@@ -144,9 +144,10 @@ auto SILGenFunction::emitSourceLocationArgs(SourceLoc sourceLoc,
   unsigned column = 0;
   if (sourceLoc.isValid()) {
     sourceLoc = getLocInOutermostSourceFile(sourceLoc);
+    notePositionUse(sourceLoc, "#file");
     filename = getMagicFileIDString(sourceLoc);
-    std::tie(line, column) =
-        ctx.SourceMgr.getPresumedLineAndColumnForLoc(sourceLoc);
+    std::tie(line, column) = getEmbeddedPosition(sourceLoc, "#line");
+    notePositionUse(sourceLoc, "#column");
   }
   
   bool isASCII = true;

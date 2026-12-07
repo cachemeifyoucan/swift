@@ -45,6 +45,7 @@
 #include "swift/SIL/SILDeclRef.h"
 #include "swift/SIL/SILFunction.h"
 #include "swift/SIL/SILModule.h"
+#include "swift/SILGen/EmbeddedPositions.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -243,6 +244,10 @@ class FunctionBodyReferenceCollector {
   SourceManager &SM;
   const LayoutReferences &Layout;
   const SILNames &Names;
+  /// The positions each function's generated code embeds, recorded by
+  /// SILGen; null if SIL wasn't generated.
+  const llvm::DenseMap<const AbstractFunctionDecl *,
+                       llvm::SmallSetVector<StringRef, 4>> *Positions;
 
   /// Every distinct reference, made once: by its kind, subject, and name.
   std::deque<ReferenceRecord> table;
@@ -402,9 +407,13 @@ public:
 
   FunctionBodyReferenceCollector(ASTContext &ctx,
                                  const LayoutReferences &layout,
-                                 const SILNames &names)
-      : Ctx(ctx), SM(ctx.SourceMgr), Layout(layout),
-        Names(names) {}
+                                 const SILNames &names,
+                                 const llvm::DenseMap<
+                                     const AbstractFunctionDecl *,
+                                     llvm::SmallSetVector<StringRef, 4>>
+                                     *positions)
+      : Ctx(ctx), SM(ctx.SourceMgr), Layout(layout), Names(names),
+        Positions(positions) {}
 
   /// Collects the units of \p SF, the functions and accessors that were
   /// written in its buffer.
@@ -559,9 +568,20 @@ private:
       record.mangled = record.silNames.back();
     PositionFinder finder;
     if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
-      if (getActorIsolation(AFD).isActorIsolated())
+      if (!Positions && getActorIsolation(AFD).isActorIsolated())
         finder.addTrapLocation();
       body->walk(finder);
+    }
+    // The positions its code embeds: as SILGen embedded them, if it ran,
+    // exactly; else as the walk finds them in the body.
+    if (Positions) {
+      auto found = Positions->find(AFD);
+      if (found != Positions->end()) {
+        record.embedsPosition.append(found->second.begin(),
+                                     found->second.end());
+        llvm::sort(record.embedsPosition);
+      }
+    } else {
       record.embedsPosition.append(finder.kinds.begin(), finder.kinds.end());
     }
 
@@ -916,8 +936,15 @@ void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
   // Written once: take this context's references, so they don't outlive it.
   LayoutReferences layout = PendingLayoutReferences::get().take(ctx);
   SILNames names = PendingLayoutReferences::get().takeNames(ctx);
+  // The positions SILGen embedded, by the functions owning the code.
+  llvm::DenseMap<const AbstractFunctionDecl *, llvm::SmallSetVector<StringRef, 4>>
+      positions;
+  for (auto &entry : takeEmbeddedPositions(ctx))
+    if (auto *owner = owningFunction(entry.first))
+      positions[owner].insert(entry.second.begin(), entry.second.end());
 
-  FunctionBodyReferenceCollector collector(ctx, layout, names);
+  FunctionBodyReferenceCollector collector(ctx, layout, names,
+                                           names.empty() ? nullptr : &positions);
   for (auto *SF : files)
     collector.collectFile(*SF);
   collector.finish();
