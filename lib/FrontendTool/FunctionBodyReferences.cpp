@@ -31,7 +31,6 @@
 
 #include "FunctionBodyReferences.h"
 #include "swift/AST/ASTContext.h"
-#include "swift/AST/ASTMangler.h"
 #include "swift/AST/ASTWalker.h"
 #include "swift/AST/ActorIsolation.h"
 #include "swift/AST/Decl.h"
@@ -52,6 +51,8 @@
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/LEB128.h"
 #include "llvm/Support/raw_ostream.h"
+#include <array>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -69,6 +70,10 @@ using LayoutReferences =
     llvm::DenseMap<const AbstractFunctionDecl *,
                    llvm::SetVector<const NominalTypeDecl *>>;
 
+/// The names of the SIL functions generated for declarations, so that the
+/// dump doesn't mangle them again.
+using SILNames = llvm::DenseMap<SILDeclRef, std::string>;
+
 /// The layout references collected after SILGen, per ASTContext until they
 /// are written: several compiler instances can run in one process.
 struct PendingLayoutReferences {
@@ -80,11 +85,27 @@ struct PendingLayoutReferences {
     return pending;
   }
 
-  void add(const ASTContext &ctx, LayoutReferences &&references) {
+  llvm::DenseMap<const ASTContext *, SILNames> namesByContext;
+
+  void add(const ASTContext &ctx, LayoutReferences &&references,
+           SILNames &&names) {
     std::lock_guard<std::mutex> lock(mutex);
     auto &existing = byContext[&ctx];
     for (auto &entry : references)
       existing[entry.first].insert(entry.second.begin(), entry.second.end());
+    auto &existingNames = namesByContext[&ctx];
+    for (auto &entry : names)
+      existingNames.insert({entry.first, std::move(entry.second)});
+  }
+
+  SILNames takeNames(const ASTContext &ctx) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto found = namesByContext.find(&ctx);
+    if (found == namesByContext.end())
+      return SILNames();
+    SILNames names = std::move(found->second);
+    namesByContext.erase(found);
+    return names;
   }
 
   LayoutReferences take(const ASTContext &ctx) {
@@ -109,6 +130,16 @@ struct PendingLayoutReferences {
 class PositionFinder : public ASTWalker {
 public:
   llvm::SmallSetVector<StringRef, 4> kinds;
+  /// The functions declared in the body (local functions, and the methods
+  /// and accessors of local types), whose bodies can be type-checked by
+  /// requests of their own rather than as part of the enclosing body's.
+  llvm::SmallVector<AbstractFunctionDecl *, 4> functions;
+
+  PreWalkAction walkToDeclPre(Decl *D) override {
+    if (auto *AFD = dyn_cast<AbstractFunctionDecl>(D))
+      functions.push_back(AFD);
+    return Action::Continue();
+  }
 
   void addTrapLocation() {
     kinds.insert("#file");
@@ -134,24 +165,6 @@ public:
       if (closure->getActorIsolation().isActorIsolated())
         addTrapLocation();
     return Action::Continue(E);
-  }
-};
-
-/// The functions declared in a body (local functions, and the methods and
-/// accessors of local types), whose bodies can be type-checked by requests of
-/// their own rather than as part of the enclosing body's.
-class NestedFunctionFinder : public ASTWalker {
-public:
-  llvm::SmallVector<AbstractFunctionDecl *, 4> functions;
-
-  MacroWalking getMacroWalkingBehavior() const override {
-    return MacroWalking::Expansion;
-  }
-
-  PreWalkAction walkToDeclPre(Decl *D) override {
-    if (auto *AFD = dyn_cast<AbstractFunctionDecl>(D))
-      functions.push_back(AFD);
-    return Action::Continue();
   }
 };
 
@@ -198,12 +211,11 @@ struct SubjectRecord {
 struct ReferenceRecord {
   StringRef kind;
   std::string name;
-  std::optional<SubjectRecord> subject;
-
-  bool operator<(const ReferenceRecord &other) const {
-    return std::tie(kind, name, subject) <
-           std::tie(other.kind, other.name, other.subject);
-  }
+  /// The collector's number for `name` (0 for none).
+  unsigned nameID = 0;
+  /// Shared by the references with the same subject (see
+  /// `FunctionBodyReferenceCollector::subjectOf`); null if there is none.
+  const SubjectRecord *subject = nullptr;
 };
 
 /// A function body (a unit) and its references.
@@ -216,22 +228,183 @@ struct FunctionRecord {
   std::string mangled;
   SmallVector<std::string, 2> silNames;
   SmallVector<StringRef, 2> embedsPosition;
-  std::vector<ReferenceRecord> references;
+  /// Into the collector's table of distinct references, in their order (see
+  /// `FunctionBodyReferenceCollector::finish()`).
+  std::vector<const ReferenceRecord *> references;
+  /// The references, as the table's indices, until `finish()`.
+  std::vector<unsigned> collected;
+  /// Its `layout` references, as the table's indices.
+  std::vector<unsigned> layout;
 };
 
 /// Collects the units of source files and their references.
 class FunctionBodyReferenceCollector {
   ASTContext &Ctx;
   SourceManager &SM;
-  Mangle::ASTMangler Mangler;
   const LayoutReferences &Layout;
+  const SILNames &Names;
+
+  /// Every distinct reference, made once: by its kind, subject, and name.
+  std::deque<ReferenceRecord> table;
+  llvm::DenseMap<std::tuple<unsigned, const void *, const void *>, unsigned>
+      tableIndex;
+  /// The names of references, numbered (0 is none).
+  llvm::DenseMap<const void *, unsigned> nameIDs;
+  std::vector<std::string> nameStrings{""};
+
+  unsigned nameID(DeclBaseName name) {
+    if (name.empty())
+      return 0;
+    auto [it, inserted] =
+        nameIDs.try_emplace(name.getAsOpaquePointer(), nameStrings.size());
+    if (inserted)
+      nameStrings.push_back(name.userFacingName().str());
+    return it->second;
+  }
+
+  /// The subjects, by context; stable.
+  llvm::DenseMap<const DeclContext *, const SubjectRecord *> subjects;
+  std::deque<SubjectRecord> subjectRecords;
+
+  unsigned intern(unsigned kind, const DeclContext *subject,
+                  const void *name, llvm::function_ref<ReferenceRecord()> make) {
+    auto [it, inserted] = tableIndex.try_emplace(
+        std::make_tuple(kind, (const void *)subject, name), table.size());
+    if (inserted)
+      table.push_back(make());
+    return it->second;
+  }
+
+  const SubjectRecord *subjectOf(const DeclContext *DC) {
+    auto [it, inserted] = subjects.try_emplace(DC, nullptr);
+    if (inserted) {
+      subjectRecords.push_back(subject(DC));
+      it->second = &subjectRecords.back();
+    }
+    return it->second;
+  }
 
 public:
   std::vector<FunctionRecord> functions;
 
+  /// Orders each function's references by content (kind, name, then
+  /// subject: whether it is unknown, local, its module, type, location, and
+  /// extension), without duplicates, as pointers into the table. The table is
+  /// sorted once, on integer keys: each string's rank among the distinct
+  /// strings.
+  void finish() {
+    auto rankStrings = [](ArrayRef<StringRef> strings) {
+      std::vector<unsigned> order(strings.size());
+      for (unsigned i = 0; i < order.size(); ++i)
+        order[i] = i;
+      llvm::sort(order,
+                 [&](unsigned a, unsigned b) { return strings[a] < strings[b]; });
+      std::vector<uint64_t> rank(strings.size());
+      for (unsigned i = 0, r = 0; i < order.size(); ++i) {
+        if (i > 0 && strings[order[i - 1]] < strings[order[i]])
+          ++r;
+        rank[order[i]] = r;
+      }
+      return rank;
+    };
+    std::vector<StringRef> names(nameStrings.begin(), nameStrings.end());
+    std::vector<uint64_t> nameRank = rankStrings(names);
+    auto kindRank = [](StringRef kind) -> uint64_t {
+      return llvm::StringSwitch<uint64_t>(kind)
+          .Case("dynamic", 0)
+          .Case("layout", 1)
+          .Case("potentialMember", 2)
+          .Case("topLevel", 3)
+          .Case("usedMember", 4);
+    };
+
+    // The subjects' strings, ranked, and each subject's part of the keys.
+    llvm::StringMap<unsigned> stringIndex;
+    std::vector<StringRef> strings;
+    auto note = [&](StringRef string) {
+      if (stringIndex.try_emplace(string, strings.size()).second)
+        strings.push_back(string);
+    };
+    for (auto &subject : subjectRecords) {
+      note(subject.module);
+      note(subject.type);
+      if (subject.location)
+        note(subject.location->file);
+      if (subject.extension)
+        note(subject.extension->file);
+    }
+    std::vector<uint64_t> stringRank = rankStrings(strings);
+    auto rankOf = [&](StringRef string) { return stringRank[stringIndex[string]]; };
+    using SubjectKey = std::array<uint64_t, 10>;
+    llvm::DenseMap<const SubjectRecord *, SubjectKey> subjectKeys;
+    for (auto &subject : subjectRecords) {
+      SubjectKey &key = subjectKeys[&subject];
+      key = {subject.unknown, subject.local, rankOf(subject.module),
+             rankOf(subject.type)};
+      unsigned i = 4;
+      for (auto *location : {&subject.location, &subject.extension}) {
+        key[i++] = location->has_value();
+        key[i++] = *location ? rankOf((*location)->file) : 0;
+        key[i++] = *location ? (*location)->offset : 0;
+      }
+    }
+
+    using Key = std::array<uint64_t, 13>;
+    std::vector<Key> keys(table.size());
+    for (unsigned i = 0; i < table.size(); ++i) {
+      auto &ref = table[i];
+      Key &key = keys[i];
+      key.fill(0);
+      key[0] = kindRank(ref.kind);
+      key[1] = nameRank[ref.nameID];
+      key[2] = ref.subject != nullptr;
+      if (ref.subject) {
+        auto &part = subjectKeys[ref.subject];
+        std::copy(part.begin(), part.end(), key.begin() + 3);
+      }
+    }
+    std::vector<unsigned> order(table.size());
+    for (unsigned i = 0; i < order.size(); ++i)
+      order[i] = i;
+    llvm::sort(order, [&](unsigned a, unsigned b) { return keys[a] < keys[b]; });
+    // Equal references (different contexts with the same record) get the
+    // same rank, and the first one stands for them.
+    std::vector<unsigned> rank(table.size());
+    std::vector<unsigned> representative;
+    for (unsigned i = 0; i < order.size(); ++i) {
+      if (i == 0 || keys[order[i - 1]] != keys[order[i]])
+        representative.push_back(order[i]);
+      rank[order[i]] = representative.size() - 1;
+    }
+    for (auto &function : functions) {
+      std::vector<unsigned> ranks;
+      ranks.reserve(function.collected.size());
+      for (unsigned index : function.collected)
+        ranks.push_back(rank[index]);
+      llvm::sort(ranks);
+      ranks.erase(std::unique(ranks.begin(), ranks.end()), ranks.end());
+      function.references.clear();
+      for (unsigned r : ranks)
+        function.references.push_back(&table[representative[r]]);
+      // Then the layout references, by type name.
+      std::vector<const ReferenceRecord *> layout;
+      for (unsigned index : function.layout)
+        layout.push_back(&table[index]);
+      llvm::sort(layout, [](const ReferenceRecord *a, const ReferenceRecord *b) {
+        return a->subject->type < b->subject->type;
+      });
+      function.references.insert(function.references.end(), layout.begin(),
+                                 layout.end());
+      function.collected.clear();
+      function.layout.clear();
+    }
+  }
+
   FunctionBodyReferenceCollector(ASTContext &ctx,
-                                 const LayoutReferences &layout)
-      : Ctx(ctx), SM(ctx.SourceMgr), Mangler(ctx), Layout(layout) {}
+                                 const LayoutReferences &layout,
+                                 const SILNames &names)
+      : Ctx(ctx), SM(ctx.SourceMgr), Layout(layout),
+        Names(names) {}
 
   /// Collects the units of \p SF, the functions and accessors that were
   /// written in its buffer.
@@ -320,10 +493,10 @@ private:
       record.kind = "dynamic";
       break;
     }
-    if (!ref.name.empty())
-      record.name = ref.name.userFacingName().str();
+    record.nameID = nameID(ref.name);
+    record.name = nameStrings[record.nameID];
     if (ref.subject)
-      record.subject = subject(ref.subject);
+      record.subject = subjectOf(ref.subject);
     return record;
   }
 
@@ -362,12 +535,30 @@ private:
     record.file = SM.getIdentifierForBuffer(bufferID).str();
     record.start = SM.getLocOffsetInBuffer(range.getStart(), bufferID);
     record.end = SM.getLocOffsetInBuffer(range.getEnd(), bufferID);
-    if (!isa<AccessorDecl>(AFD))
-      record.mangled = Mangler.mangleAnyDecl(AFD, /*addPrefix=*/true);
-    for (auto entry : entryPoints(AFD))
+    for (auto entry : entryPoints(AFD)) {
+      auto found = Names.find(entry);
+      if (found != Names.end()) {
+        record.silNames.push_back(found->second);
+        continue;
+      }
+      // A value type's initializer has no initializing entry point in SIL:
+      // its name is the allocating one's with `fc` for `fC`.
+      if (entry.kind == SILDeclRef::Kind::Initializer &&
+          !record.silNames.empty() &&
+          StringRef(record.silNames.front()).ends_with("fC")) {
+        std::string name = record.silNames.front();
+        name.back() = 'c';
+        record.silNames.push_back(std::move(name));
+        continue;
+      }
       record.silNames.push_back(entry.mangle());
+    }
+    // The declaration's mangled name is its function's, its initializer's,
+    // or its destroyer's entry point's: the last one.
+    if (!isa<AccessorDecl>(AFD))
+      record.mangled = record.silNames.back();
+    PositionFinder finder;
     if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
-      PositionFinder finder;
       if (getActorIsolation(AFD).isActorIsolated())
         finder.addTrapLocation();
       body->walk(finder);
@@ -377,46 +568,36 @@ private:
     auto addReferences = [&](AbstractFunctionDecl *function) {
       Ctx.evaluator.enumerateReferencesForRequest(
           TypeCheckFunctionBodyRequest{function}, [&](const Reference &ref) {
-            if (auto r = reference(ref))
-              record.references.push_back(std::move(*r));
+            if (ref.kind == Reference::Kind::Empty ||
+                ref.kind == Reference::Kind::Tombstone)
+              return;
+            record.collected.push_back(
+                intern(unsigned(ref.kind), ref.subject,
+                       ref.name.getAsOpaquePointer(),
+                       [&] { return *reference(ref); }));
           });
     };
     addReferences(AFD);
     // The bodies of the functions declared in it are part of its unit, but
     // can be checked separately (a local type's members are), recording
     // their lookups for their own requests.
-    if (auto *body = AFD->getBody(/*canSynthesize=*/false)) {
-      NestedFunctionFinder nested;
-      body->walk(nested);
-      for (auto *function : nested.functions)
-        if (function->isBodyTypeChecked())
-          addReferences(function);
-    }
-    // Sorted, so that the output doesn't depend on the order in which they
-    // were recorded, and unique.
-    llvm::sort(record.references);
-    record.references.erase(
-        std::unique(record.references.begin(), record.references.end(),
-                    [](const ReferenceRecord &a, const ReferenceRecord &b) {
-                      return !(a < b) && !(b < a);
-                    }),
-        record.references.end());
+    for (auto *function : finder.functions)
+      if (function->isBodyTypeChecked())
+        addReferences(function);
+    // (Sorted and made unique by `finish()`, so that the output doesn't
+    // depend on the order in which they were recorded.)
 
     // The types the body's SIL uses, if SIL was generated.
     auto found = Layout.find(AFD);
     if (found != Layout.end()) {
-      std::vector<ReferenceRecord> types;
       for (auto *nominal : found->second) {
-        ReferenceRecord layout;
-        layout.kind = "layout";
-        layout.subject = subject(nominal);
-        types.push_back(std::move(layout));
+        record.layout.push_back(intern(~0u, nominal, nullptr, [&] {
+          ReferenceRecord layout;
+          layout.kind = "layout";
+          layout.subject = subjectOf(nominal);
+          return layout;
+        }));
       }
-      llvm::sort(types, [](const ReferenceRecord &a, const ReferenceRecord &b) {
-        return a.subject->type < b.subject->type;
-      });
-      for (auto &type : types)
-        record.references.push_back(std::move(type));
     }
     functions.push_back(std::move(record));
   }
@@ -457,14 +638,15 @@ void writeJSON(llvm::raw_ostream &os, StringRef module,
                 J.value(kind);
             });
           J.attributeArray("references", [&] {
-            for (auto &ref : function.references) {
+            for (auto *reference : function.references) {
+              auto &ref = *reference;
               J.object([&] {
                 J.attribute("kind", ref.kind);
                 if (!ref.name.empty())
                   J.attribute("name", ref.name);
                 if (!ref.subject)
                   return;
-                auto &subject = *ref.subject;
+                const SubjectRecord &subject = *ref.subject;
                 J.attributeObject("subject", [&] {
                   if (subject.unknown) {
                     J.attribute("unknown", true);
@@ -523,21 +705,30 @@ class BinaryTraceWriter {
   }
   unsigned optionalString(StringRef s) { return s.empty() ? 0 : string(s) + 1; }
 
-  unsigned subject(const std::optional<SubjectRecord> &subject) {
+  llvm::DenseMap<const SubjectRecord *, unsigned> subjectByRecord;
+
+  unsigned subject(const SubjectRecord *subject) {
     if (!subject)
       return 0;
-    auto [it, inserted] = subjectIndex.try_emplace(*subject, subjects.size());
+    auto [known, isNew] = subjectByRecord.try_emplace(subject, 0);
+    if (!isNew)
+      return known->second;
+    return known->second = internSubject(*subject);
+  }
+
+  unsigned internSubject(const SubjectRecord &subject) {
+    auto [it, inserted] = subjectIndex.try_emplace(subject, subjects.size());
     if (inserted) {
       subjects.push_back(&it->first);
       // Intern its strings now, in a deterministic order.
-      if (!subject->unknown) {
-        string(subject->module);
-        string(subject->type);
+      if (!subject.unknown) {
+        string(subject.module);
+        string(subject.type);
       }
-      if (subject->location)
-        string(subject->location->file);
-      if (subject->extension)
-        string(subject->extension->file);
+      if (subject.location)
+        string(subject.location->file);
+      if (subject.extension)
+        string(subject.extension->file);
     }
     return it->second + 1;
   }
@@ -549,6 +740,15 @@ class BinaryTraceWriter {
         .Case("topLevel", 2)
         .Case("dynamic", 3)
         .Case("layout", 4);
+  }
+
+  llvm::DenseMap<const ReferenceRecord *, unsigned> referenceByRecord;
+
+  unsigned reference(const ReferenceRecord *record) {
+    auto [known, isNew] = referenceByRecord.try_emplace(record, 0);
+    if (!isNew)
+      return known->second;
+    return known->second = reference(*record);
   }
 
   unsigned reference(const ReferenceRecord &ref) {
@@ -581,7 +781,7 @@ public:
       for (auto kind : function.embedsPosition)
         string(kind);
       auto &indices = functionReferences.emplace_back();
-      for (auto &ref : function.references)
+      for (auto *ref : function.references)
         indices.push_back(reference(ref));
     }
 
@@ -600,11 +800,11 @@ public:
       number(os, flags);
       number(os, subject->unknown ? 0 : string(subject->module) + 1);
       number(os, subject->unknown ? 0 : string(subject->type) + 1);
-      for (auto &location : {subject->location, subject->extension}) {
-        if (!location)
+      for (auto *location : {&subject->location, &subject->extension}) {
+        if (!*location)
           continue;
-        number(os, string(location->file));
-        number(os, location->offset);
+        number(os, string((*location)->file));
+        number(os, (*location)->offset);
       }
     }
     number(os, references.size());
@@ -647,17 +847,23 @@ void swift::collectFunctionBodySILReferencesIfNeeded(CompilerInstance &Instance,
 
   ModuleDecl *mainModule = Instance.getMainModule();
   LayoutReferences collected;
+  SILNames names;
   for (SILFunction &F : SM) {
     if (F.isExternalDeclaration())
       continue;
+    if (auto ref = F.getDeclRef(); ref && ref.hasDecl())
+      names.insert({ref, F.getName().str()});
     auto *owner = owningFunction(F.getDeclContext());
     if (!owner)
       continue;
     auto &types = collected[owner];
     // Types of this module, and of imported modules whose layout code can
     // depend on: not resilient ones, whose values are handled through their
-    // metadata.
+    // metadata. Each type is walked once per function.
+    llvm::SmallPtrSet<TypeBase *, 32> walked;
     auto addType = [&](SILType type) {
+      if (!walked.insert(type.getASTType().getPointer()).second)
+        return;
       type.getASTType().visit([&](Type t) {
         auto *nominal = t->getAnyNominal();
         if (!nominal)
@@ -670,16 +876,14 @@ void swift::collectFunctionBodySILReferencesIfNeeded(CompilerInstance &Instance,
     for (auto &block : F) {
       for (auto *argument : block.getArguments())
         addType(argument->getType());
-      for (auto &inst : block) {
+      // (Every operand is one of these, or undef.)
+      for (auto &inst : block)
         for (auto result : inst.getResults())
           addType(result->getType());
-        for (auto &operand : inst.getAllOperands())
-          addType(operand.get()->getType());
-      }
     }
   }
   PendingLayoutReferences::get().add(Instance.getASTContext(),
-                                     std::move(collected));
+                                     std::move(collected), std::move(names));
 }
 
 void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
@@ -711,10 +915,12 @@ void swift::dumpFunctionBodyReferencesIfNeeded(CompilerInstance &Instance) {
 
   // Written once: take this context's references, so they don't outlive it.
   LayoutReferences layout = PendingLayoutReferences::get().take(ctx);
+  SILNames names = PendingLayoutReferences::get().takeNames(ctx);
 
-  FunctionBodyReferenceCollector collector(ctx, layout);
+  FunctionBodyReferenceCollector collector(ctx, layout, names);
   for (auto *SF : files)
     collector.collectFile(*SF);
+  collector.finish();
   StringRef module = Instance.getMainModule()->getName().str();
   if (path.ends_with(".fgctrace"))
     BinaryTraceWriter().write(os, module, collector.functions);
