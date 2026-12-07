@@ -979,6 +979,16 @@ public:
   SourceManager &getSourceManager() { return SGM.M.getASTContext().SourceMgr; }
   std::string getMagicFileIDString(SourceLoc loc);
   StringRef getMagicFilePathString(SourceLoc loc);
+
+  /// The presumed line and column of \p loc, for embedding in this
+  /// function's code (a \p kind of position: `#line`, `#column`): every
+  /// position generated code embeds comes from here or `notePositionUse`.
+  std::pair<unsigned, unsigned> getEmbeddedPosition(SourceLoc loc,
+                                                    StringRef kind);
+  /// Records that this function's code embeds a \p kind of position from
+  /// \p loc (a file name: `#file`, `#fileID`, `#filePath`), and checks it
+  /// against the position table, if any (SILGenPositions.cpp).
+  void notePositionUse(SourceLoc loc, StringRef kind);
   StringRef getMagicFunctionString();
   SourceLoc getLocInOutermostSourceFile(SourceLoc loc);
 

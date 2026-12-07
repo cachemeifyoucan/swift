@@ -2388,6 +2388,10 @@ buildBuiltinLiteralArgs(SILGenFunction &SGF, SGFContext C,
   switch (magicLiteral->getKind()) {
   case MagicIdentifierLiteralExpr::FileIDSpelledAsFile:
   case MagicIdentifierLiteralExpr::FileID: {
+    if (loc.isValid())
+      SGF.notePositionUse(SGF.getLocInOutermostSourceFile(loc),
+                          MagicIdentifierLiteralExpr::getKindString(
+                              magicLiteral->getKind()));
     std::string value = loc.isValid() ? SGF.getMagicFileIDString(loc) : "";
     return emitStringLiteralArgs(SGF, magicLiteral, value, C,
                              magicLiteral->getStringEncoding());
@@ -2395,6 +2399,10 @@ buildBuiltinLiteralArgs(SILGenFunction &SGF, SGFContext C,
 
   case MagicIdentifierLiteralExpr::FilePathSpelledAsFile:
   case MagicIdentifierLiteralExpr::FilePath: {
+    if (loc.isValid())
+      SGF.notePositionUse(SGF.getLocInOutermostSourceFile(loc),
+                          MagicIdentifierLiteralExpr::getKindString(
+                              magicLiteral->getKind()));
     StringRef value = loc.isValid() ? SGF.getMagicFilePathString(loc) : "";
     return emitStringLiteralArgs(SGF, magicLiteral, value, C,
                              magicLiteral->getStringEncoding());
@@ -2412,9 +2420,12 @@ buildBuiltinLiteralArgs(SILGenFunction &SGF, SGFContext C,
     if (auto Loc = magicLiteral->getStartLoc()) {
       Loc = SGF.getLocInOutermostSourceFile(Loc);
       if (Loc.isValid()) {
+        auto Position = SGF.getEmbeddedPosition(
+            Loc, MagicIdentifierLiteralExpr::getKindString(
+                     magicLiteral->getKind()));
         Value = magicLiteral->getKind() == MagicIdentifierLiteralExpr::Line
-                    ? ctx.SourceMgr.getPresumedLineAndColumnForLoc(Loc).first
-                    : ctx.SourceMgr.getPresumedLineAndColumnForLoc(Loc).second;
+                    ? Position.first
+                    : Position.second;
       }
     }
 

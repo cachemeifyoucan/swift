@@ -18,6 +18,7 @@ add_swift_host_library(swiftSILGen STATIC
   SILGenConcurrency.cpp
   SILGenConstructor.cpp
   SILGenConvert.cpp
+  SILGenPositions.cpp
   SILGenDecl.cpp
   SILGenDestructor.cpp
   SILGenDistributed.cpp
