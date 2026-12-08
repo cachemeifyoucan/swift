@@ -608,7 +608,7 @@ class CompilerInstance {
   std::string CASIDForPCH;
   /// The files of a slice (`-fgc-slice-root`) that are syntax trees, by path:
   /// ASTGen builds them from their trees.
-  llvm::StringMap<LoadedSyntaxTree> FGCSliceTrees;
+  llvm::StringMap<LoadedSliceTree> FGCSliceTrees;
 
   SourceManager SourceMgr;
   DiagnosticEngine Diagnostics{SourceMgr};

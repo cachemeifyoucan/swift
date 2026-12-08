@@ -44,6 +44,9 @@ struct SyntaxCASSliceFile {
   std::string Name;
   std::string Text;
   std::optional<llvm::cas::ObjectRef> Tree;
+  /// A tree file's line table: from each byte offset of its text on, lines
+  /// count from the line paired with it (the original file's lines).
+  std::vector<std::pair<unsigned, unsigned>> Lines;
 };
 
 /// A slice's files, and the names it leaves out (for the hermetic lookup
@@ -61,8 +64,9 @@ struct SyntaxCASSlice {
 /// or `ref`: the text of the root's next reference, a syntax tree object (in
 /// the module's own trees, which the slice shares). In v3, a file can instead
 /// be one segment, `tree`: the root's next reference is the file's syntax
-/// tree, which ASTGen builds the file from, without parsing it. The last
-/// reference's data is the exclusions.
+/// tree, which ASTGen builds the file from, without parsing it; optionally
+/// followed by `lines`, then pairs `<offset> <line>`, the file's line table.
+/// The last reference's data is the exclusions.
 llvm::Expected<SyntaxCASSlice> loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS,
                                                    llvm::cas::ObjectRef root);
 
@@ -90,6 +94,12 @@ public:
   /// The ExportedSourceFile of \p SF, built from the tree; null if \p SF's
   /// text isn't the tree's.
   void *exportFor(const SourceFile &SF) const;
+};
+
+/// A file of a slice that is a syntax tree, loaded, and its line table.
+struct LoadedSliceTree {
+  LoadedSyntaxTree Tree;
+  std::vector<std::pair<unsigned, unsigned>> Lines;
 };
 
 /// Loads the syntax tree whose root object is \p tree, and its text into

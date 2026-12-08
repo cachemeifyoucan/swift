@@ -286,7 +286,21 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
         if (!first || nextRef >= object->getNumReferences())
           return error("a tree that isn't its file's only segment");
         file.Tree = object->getReference(nextRef++);
-        if (line() != "end")
+        StringRef next = line();
+        if (next.consume_front("lines ")) {
+          while (!next.empty()) {
+            StringRef offset, lineNumber;
+            std::tie(offset, next) = next.split(' ');
+            std::tie(lineNumber, next) = next.split(' ');
+            unsigned o, l;
+            if (offset.getAsInteger(10, o) || lineNumber.getAsInteger(10, l) ||
+                l == 0 || (!file.Lines.empty() && o <= file.Lines.back().first))
+              return error("bad line table");
+            file.Lines.emplace_back(o, l);
+          }
+          next = line();
+        }
+        if (next != "end")
           return error("a tree that isn't its file's only segment");
         break;
       }

@@ -878,7 +878,14 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
                                toString(Loaded.takeError()));
           return true;
         }
-        FGCSliceTrees.try_emplace(Path, std::move(*Loaded));
+        if (!File.Lines.empty() && File.Lines.back().first > File.Text.size()) {
+          std::string What = "loading the syntax tree of " + Path.str().str();
+          Diagnostics.diagnose(SourceLoc(), diag::error_cas, What,
+                               "its line table is past the end of its text");
+          return true;
+        }
+        FGCSliceTrees.try_emplace(
+            Path, LoadedSliceTree{std::move(*Loaded), std::move(File.Lines)});
       }
       SliceFS->addFile(Path, 0,
                        llvm::MemoryBuffer::getMemBufferCopy(File.Text, Path));
@@ -2062,7 +2069,20 @@ SourceFile *CompilerInstance::createSourceFileForMainModule(
   // without parsing it.
   auto tree = FGCSliceTrees.find(SourceMgr.getIdentifierForBuffer(bufferID));
   if (tree != FGCSliceTrees.end()) {
-    void *exported = tree->second.exportFor(*inputFile);
+    // Its lines are the slice's: from each offset of the line table on,
+    // lines count from the table's line, in a virtual file region of the
+    // file's own name (as `#sourceLocation` makes, without one in the text).
+    auto &SM = Context->SourceMgr;
+    auto &lines = tree->second.Lines;
+    SourceLoc start = SM.getLocForBufferStart(bufferID);
+    for (size_t i = 0, e = lines.size(); i != e; ++i) {
+      SourceLoc loc = start.getAdvancedLoc(lines[i].first);
+      unsigned line = SM.getLineAndColumnInBuffer(loc, bufferID).first;
+      SM.openVirtualFile(loc, tree->first(), int(lines[i].second) - int(line));
+      if (i + 1 != e)
+        SM.closeVirtualFile(start.getAdvancedLoc(lines[i + 1].first));
+    }
+    void *exported = tree->second.Tree.exportFor(*inputFile);
     if (!exported) {
       std::string what = "building " + tree->first().str();
       Context->Diags.diagnose(SourceLoc(), diag::error_cas, what,
