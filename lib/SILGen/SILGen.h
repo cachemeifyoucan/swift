@@ -136,6 +136,8 @@ public:
   /// Emits a partition's units (-swift-fgc-emit-units), from any file of
   /// the module, and what they own.
   void emitPartitionUnits(const llvm::StringSet<> &units);
+  /// The units of a partition themselves (see emitPartitionUnits).
+  void emitPartitionUnitFunctions(const llvm::StringSet<> &units);
 
   llvm::StringMap<std::pair<std::string, /*isWinner=*/bool>> FileIDsByFilePath;
 

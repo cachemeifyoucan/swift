@@ -1800,6 +1800,8 @@ public:
   llvm::Constant *getCOMIdentityConstant(llvm::StringRef identity);
 
   void emitSourceFile(SourceFile &SF);
+  /// A partition's units' local types (see FGCPartition.h).
+  void emitPartitionLocalTypes();
   void emitSynthesizedFileUnit(SynthesizedFileUnit &SFU);
 
   void addLinkLibraries();

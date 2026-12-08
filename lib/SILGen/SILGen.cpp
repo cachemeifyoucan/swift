@@ -2472,8 +2472,12 @@ void SILGenModule::emitSourceFile(SourceFile *sf) {
     visit(D);
   }
 
-  for (TypeDecl *TD : sf->getLocalTypeDecls())
+  for (TypeDecl *TD : sf->getLocalTypeDecls()) {
+    // A unit a partition emits owns its local types.
+    if (!fgc::emitsLocalType(getASTContext(), TD))
+      continue;
     visit(TD);
+  }
 
   // If the source file contains an artificial main, emit the implicit
   // top-level code.
@@ -2504,6 +2508,17 @@ static void forEachDeclaredFunction(
 }
 
 void SILGenModule::emitPartitionUnits(const llvm::StringSet<> &units) {
+  emitPartitionUnitFunctions(units);
+  // The local types of the units: their bodies are built now.
+  for (auto *file : M.getSwiftModule()->getFiles())
+    if (auto *SF = dyn_cast<SourceFile>(file))
+      for (TypeDecl *TD : SF->getLocalTypeDecls())
+        if (fgc::owningUnit(TD->getDeclContext()) &&
+            fgc::emitsLocalType(getASTContext(), TD))
+          visit(TD);
+}
+
+void SILGenModule::emitPartitionUnitFunctions(const llvm::StringSet<> &units) {
   for (auto *file : M.getSwiftModule()->getFiles()) {
     auto *SF = dyn_cast<SourceFile>(file);
     if (!SF)

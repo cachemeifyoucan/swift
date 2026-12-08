@@ -40,7 +40,9 @@ namespace swift {
 class ASTContext;
 class AbstractFunctionDecl;
 class Decl;
+class DeclContext;
 class SILFunction;
+class TypeDecl;
 
 namespace fgc {
 
@@ -72,6 +74,15 @@ std::string unitName(const AbstractFunctionDecl *AFD);
 
 /// Whether \p AFD is a unit this compile leaves out.
 bool isExcludedUnit(ASTContext &ctx, const AbstractFunctionDecl *AFD);
+
+/// The unit \p DC is in: its outermost function declaration, or null if it
+/// isn't in a function (or isn't in a source file).
+const AbstractFunctionDecl *owningUnit(const DeclContext *DC);
+
+/// Whether this compile emits the local type \p TD: a partition emits those
+/// of its units, and the rest of the module the others. A type outside a
+/// function is any compile's that emits its file.
+bool emitsLocalType(ASTContext &ctx, const TypeDecl *TD);
 
 /// The unit a function belongs to: the outermost function declaration it is
 /// in (a closure's, a local function's, a local type's member's), or null

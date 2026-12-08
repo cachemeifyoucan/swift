@@ -1743,6 +1743,9 @@ GeneratedModule IRGenRequest::evaluate(Evaluator &evaluator,
         }
       }
     }
+    // A partition emits no file, but its units' local types.
+    if (fgc::unitsToEmit(Ctx))
+      IGM.emitPartitionLocalTypes();
 
     IGM.addLinkLibraries();
 

@@ -135,6 +135,28 @@ bool fgc::isBodyVisible(const SILFunction &callee, const SILFunction &caller) {
   return unit && unit == owningUnit(caller);
 }
 
+const AbstractFunctionDecl *fgc::owningUnit(const DeclContext *DC) {
+  const AbstractFunctionDecl *unit = nullptr;
+  for (; DC; DC = DC->getParent()) {
+    if (auto *AFD = dyn_cast<AbstractFunctionDecl>(DC))
+      unit = AFD;
+    else if (isa<FileUnit>(DC))
+      break;
+  }
+  return unit && isUnit(unit) ? unit : nullptr;
+}
+
+bool fgc::emitsLocalType(ASTContext &ctx, const TypeDecl *TD) {
+  if (!isPartitionMode())
+    return true;
+  auto *unit = owningUnit(TD->getDeclContext());
+  if (!unit)
+    return true;
+  if (auto *units = unitsToEmit(ctx))
+    return units->contains(unitName(unit));
+  return !isExcludedUnit(ctx, unit);
+}
+
 bool fgc::isExcludedUnit(ASTContext &ctx, const AbstractFunctionDecl *AFD) {
   if (TypeLevelOnly)
     return isUnit(AFD);

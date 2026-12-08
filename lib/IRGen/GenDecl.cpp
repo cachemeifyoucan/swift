@@ -482,9 +482,20 @@ void IRGenModule::emitSourceFile(SourceFile &SF) {
   for (auto *decl : SF.getHoistedDecls())
     emitGlobalDecl(decl);
   for (auto *localDecl : SF.getLocalTypeDecls())
-    emitGlobalDecl(localDecl);
+    // A unit a partition emits owns its local types.
+    if (fgc::emitsLocalType(Context, localDecl))
+      emitGlobalDecl(localDecl);
   for (auto *opaqueDecl : SF.getOpaqueReturnTypeDecls())
     maybeEmitOpaqueTypeDecl(opaqueDecl);
+}
+
+void IRGenModule::emitPartitionLocalTypes() {
+  for (auto *file : getSwiftModule()->getFiles())
+    if (auto *SF = dyn_cast<SourceFile>(file))
+      for (auto *localDecl : SF->getLocalTypeDecls())
+        if (fgc::owningUnit(localDecl->getDeclContext()) &&
+            fgc::emitsLocalType(Context, localDecl))
+          emitGlobalDecl(localDecl);
 }
 
 /// Emit all the top-level code in the synthesized file unit.
@@ -4420,6 +4431,14 @@ IRGenModule::getAddrOfLLVMVariableOrGOTEquivalent(LinkEntity entity) {
     // them all, as a whole-module build does.)
     bool isUnitsInModuleContext =
         mod.hasModuleContext() && fgc::unitsToEmit(Context);
+
+    // What a partition's units own (their local types, and those types'
+    // conformances) is in the partition's object: a record must refer to
+    // it directly.
+    if (isUnitsInModuleContext)
+      if (auto *unit = fgc::owningUnit(entityDC))
+        if (fgc::unitsToEmit(Context)->contains(fgc::unitName(unit)))
+          return direct();
 
     if (!mod.hasModuleContext() || isUnitsInModuleContext) {
       // In non-WMO builds, the associated context of the SILModule must
