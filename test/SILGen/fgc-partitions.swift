@@ -42,6 +42,16 @@
 // TYPE-MODULE: @"$s1M1SVAA1PAAHc" = private constant i32 {{.*}}@"$s1M1SVAA1PAAMc"
 // TYPE-MODULE-NOT: got.$s1M1SVAA1PAAMc
 
+// With no primary file, a partition checks every file only as far as its
+// units need, as a compile does its non-primary files: c.swift's
+// conformance (what a slice keeps of one whose witness it left out) isn't
+// checked, though checking the module whole fails.
+// RUN: not %target-swift-frontend -typecheck -parse-as-library -module-name M %t/a.swift %t/b.swift %t/c.swift \
+// RUN:   2>&1 | %FileCheck %s --check-prefix=WHOLE
+// WHOLE: error: type 'Incomplete' does not conform to protocol 'Q'
+// RUN: %target-swift-frontend -emit-silgen -parse-as-library -module-name M %t/a.swift %t/b.swift %t/c.swift \
+// RUN:   -Xllvm -swift-fgc-emit-units=%t/partition.txt -o - | %FileCheck %s --check-prefix=PART
+
 // The transparent `twice` (a unit of a.swift, not in the partition) isn't
 // inlined into `user`, even though they share a file.
 // RUN: %target-swift-frontend -emit-sil -parse-as-library -module-name M %t/a.swift -primary-file %t/b.swift \
@@ -67,6 +77,10 @@ func user(_ x: Int) -> Int { helper(twice(x)) + S(x: x).x }
 
 //--- b.swift
 func other(_ x: Int) -> Int { user(x) }
+
+//--- c.swift
+protocol Q { func required() }
+struct Incomplete: Q {}
 
 //--- partition.txt
 $s1M4useryS2iF

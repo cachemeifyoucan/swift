@@ -1940,6 +1940,12 @@ bool CompilerInstance::loadPartialModulesAndImplicitImports(
 
 bool CompilerInstance::forEachFileToTypeCheck(
     llvm::function_ref<bool(SourceFile &)> fn) {
+  // A partition's units compiled with no primary file (see FGCPartition.h):
+  // every file is like a compile's non-primary files, checked only as far
+  // as emitting the units needs. (A slice keeps only what its units use of
+  // a declaration: checking the declaration whole would fail.)
+  if (isWholeModuleCompilation() && fgc::unitsToEmit(*Context))
+    return false;
   if (isWholeModuleCompilation()) {
     for (auto fileName : getMainModule()->getFiles()) {
       auto *SF = dyn_cast<SourceFile>(fileName);
