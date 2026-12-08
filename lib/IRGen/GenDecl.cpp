@@ -4414,12 +4414,19 @@ IRGenModule::getAddrOfLLVMVariableOrGOTEquivalent(LinkEntity entity) {
 
     auto &mod = getSILModule();
 
-    if (!mod.isWholeModule()) {
+    // A partition's units, compiled in the module's context (see
+    // FGCPartition.h): the module's entities are in other objects, the
+    // type-level ones'. (The module's type-level output compiled whole has
+    // them all, as a whole-module build does.)
+    bool isUnitsInModuleContext =
+        mod.hasModuleContext() && fgc::unitsToEmit(Context);
+
+    if (!mod.hasModuleContext() || isUnitsInModuleContext) {
       // In non-WMO builds, the associated context of the SILModule must
       // be a source file. Every source file is its own translation unit.
-      // (Or a partition's, the module: see FGCPartition.h. Then no entity
-      // of the module is in this translation unit's file, and everything
-      // but imported entities is referenced indirectly.)
+      // (For a partition's units, it's the module: then no entity of the
+      // module is in this translation unit's file, and everything but
+      // imported entities is referenced indirectly.)
       auto *modDC = mod.getAssociatedContext();
       auto *modSF = modDC->getModuleScopeContext();
       assert(modSF != nullptr);

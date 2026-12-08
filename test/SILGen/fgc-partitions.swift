@@ -33,6 +33,15 @@
 // RUN: %FileCheck %s --check-prefix=MODULE-IR < %t/module.ll
 // MODULE-IR: define hidden swiftcc i64 @"$s1M5otheryS2iF"
 
+// The module's type-level output compiled whole, with no primary file: it
+// defines the conformance descriptors, and its records refer to them
+// directly (a record can't go through the GOT).
+// RUN: %target-swift-frontend -emit-ir -parse-as-library -module-name M %t/a.swift %t/b.swift \
+// RUN:   -Xllvm -swift-fgc-exclude-units=%t/all.txt -o - | %FileCheck %s --check-prefix=TYPE-MODULE
+// TYPE-MODULE: @"$s1M1SVAA1PAAMc" = {{.*}}constant
+// TYPE-MODULE: @"$s1M1SVAA1PAAHc" = private constant i32 {{.*}}@"$s1M1SVAA1PAAMc"
+// TYPE-MODULE-NOT: got.$s1M1SVAA1PAAMc
+
 // The transparent `twice` (a unit of a.swift, not in the partition) isn't
 // inlined into `user`, even though they share a file.
 // RUN: %target-swift-frontend -emit-sil -parse-as-library -module-name M %t/a.swift -primary-file %t/b.swift \
@@ -50,7 +59,8 @@
 // TYPE-NOT: sil hidden [ossa] @$s1M6helper33_{{.*}}LLyS2iF :
 
 //--- a.swift
-struct S { var x: Int }
+protocol P {}
+struct S: P { var x: Int }
 private func helper(_ x: Int) -> Int { x + 1 }
 @_transparent func twice(_ x: Int) -> Int { x * 2 }
 func user(_ x: Int) -> Int { helper(twice(x)) + S(x: x).x }
