@@ -42,6 +42,7 @@ add_pure_swift_host_library(swiftASTGen STATIC CXX_INTEROP
   Diagnostics.swift
   DiagnosticsBridge.swift
   EmbeddedSupport.swift
+  FGCFileViews.swift
   Exprs.swift
   Fingerprint.swift
   Generics.swift
@@ -75,6 +76,8 @@ add_pure_swift_host_library(swiftASTGen STATIC CXX_INTEROP
     _CompilerSwiftParserDiagnostics
     _CompilerSwiftDiagnostics
     _CompilerSwiftSyntaxCAS
+    FGCSlice
+    FGCKeys
     ${ASTGEN_SARIF_DEPENDENCIES}
     swiftBasicSwift
 )

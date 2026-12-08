@@ -105,6 +105,21 @@ bool swift_ASTGen_storeSyntaxTrees(
                                  size_t numRefs, uint64_t *_Nonnull handle),
     uint64_t *_Nonnull tree, uint64_t *_Nonnull interface);
 
+/// Stores the view of each of a module's files (`paths`, with their
+/// contents in `buffers`) that its compile reads: the file's tree, and the
+/// declarations of the other files it can see, as interfaces, with what the
+/// view is complete for (`fgc.file.view.v1`). Returns false if planning or
+/// storing failed; else each view's handle in `views`.
+bool swift_ASTGen_storeFGCFileViews(
+    BridgedStringRef module, const BridgedStringRef *_Nonnull paths,
+    const BridgedStringRef *_Nonnull buffers, size_t count,
+    void *_Nonnull objects,
+    bool (*_Nonnull storeObject)(void *_Nonnull objects,
+                                 const uint8_t *_Nullable data, size_t size,
+                                 const uint64_t *_Nullable refs,
+                                 size_t numRefs, uint64_t *_Nonnull handle),
+    uint64_t *_Nonnull views);
+
 /// Check whether the given source file round-trips correctly. Returns 0 if
 /// round-trip succeeded, non-zero otherwise.
 int swift_ASTGen_roundTripCheck(void *_Nonnull sourceFile);

@@ -144,7 +144,7 @@ public func destroySyntaxTree(loaded: UnsafeMutableRawPointer) {
 
 /// The objects of syntax trees the compiler stores in its CAS, by the
 /// handles the compiler gives them.
-private struct CompilerSyntaxObjectSink: SyntaxObjectSink {
+struct CompilerSyntaxObjectSink: SyntaxObjectSink {
   let context: UnsafeMutableRawPointer
   let storeObject:
     @convention(c) (
