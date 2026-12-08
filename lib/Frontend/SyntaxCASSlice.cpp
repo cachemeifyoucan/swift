@@ -284,10 +284,6 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
         if (!first || nextRef >= object->getNumReferences())
           return error("a tree that isn't its file's only segment");
         file.Tree = object->getReference(nextRef++);
-        auto printed = printSyntaxTree(CAS, *file.Tree);
-        if (!printed)
-          return printed.takeError();
-        text = std::move(*printed);
         if (line() != "end")
           return error("a tree that isn't its file's only segment");
         break;
@@ -363,29 +359,48 @@ struct SyntaxCASObjects {
 };
 } // end anonymous namespace
 
-llvm::Expected<void *>
-swift::loadSyntaxTreeForASTGen(llvm::cas::ObjectStore &CAS, ObjectRef tree,
-                               const SourceFile &SF) {
+llvm::Expected<LoadedSyntaxTree>
+swift::loadSyntaxTree(llvm::cas::ObjectStore &CAS, ObjectRef tree,
+                      std::string &text) {
 #if SWIFT_BUILD_SWIFT_SYNTAX
   SyntaxCASObjects objects(CAS);
   uint64_t root = objects.handle(tree);
-  BridgedStringRef error;
-  void *exported = swift_ASTGen_loadSourceFile(
-      SF.getBuffer(), SF.getParentModule()->getName().str(), SF.getFilename(),
-      &objects, SyntaxCASObjects::load, root, &error);
-  if (exported) {
-    LLVM_DEBUG(llvm::dbgs() << "fgc-slice: built '" << SF.getFilename()
-                            << "' from its syntax tree, "
-                            << objects.Refs.size() << " objects\n");
-    return exported;
+  BridgedStringRef bridgedText, error;
+  void *loaded = swift_ASTGen_loadSyntaxTree(
+      &objects, SyntaxCASObjects::load, root, &bridgedText, &error);
+  if (!loaded) {
+    std::string message = error.unbridged().str();
+    swift_ASTGen_freeBridgedString(error);
+    if (!objects.Error.empty())
+      message += ": " + objects.Error;
+    return llvm::createStringError(llvm::inconvertibleErrorCode(), message);
   }
-  std::string message = error.unbridged().str();
-  swift_ASTGen_freeBridgedString(error);
-  if (!objects.Error.empty())
-    message += ": " + objects.Error;
-  return llvm::createStringError(llvm::inconvertibleErrorCode(), message);
+  text = bridgedText.unbridged().str();
+  swift_ASTGen_freeBridgedString(bridgedText);
+  return LoadedSyntaxTree(loaded, objects.Refs.size());
 #else
   return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                  "the compiler is built without swift-syntax");
+#endif
+}
+
+LoadedSyntaxTree::~LoadedSyntaxTree() {
+#if SWIFT_BUILD_SWIFT_SYNTAX
+  if (Tree)
+    swift_ASTGen_destroySyntaxTree(Tree);
+#endif
+}
+
+void *LoadedSyntaxTree::exportFor(const SourceFile &SF) const {
+#if SWIFT_BUILD_SWIFT_SYNTAX
+  void *exported = swift_ASTGen_exportSyntaxTree(
+      Tree, SF.getBuffer(), SF.getParentModule()->getName().str(),
+      SF.getFilename());
+  LLVM_DEBUG(if (exported) llvm::dbgs()
+             << "fgc-slice: built '" << SF.getFilename()
+             << "' from its syntax tree, " << NumObjects << " objects\n");
+  return exported;
+#else
+  return nullptr;
 #endif
 }

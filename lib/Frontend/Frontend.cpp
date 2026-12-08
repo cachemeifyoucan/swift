@@ -863,17 +863,25 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
       SmallString<128> Path(CASOpts.FGCSliceDirectory);
       llvm::sys::path::append(Path, File.Name);
       SlicePaths.insert(Path);
-      SliceFS->addFile(Path, 0,
-                       llvm::MemoryBuffer::getMemBufferCopy(File.Text, Path));
       if (File.Tree) {
-        // ASTGen builds the file from its tree (createSourceFileForMainModule).
+        // ASTGen builds the file from its tree (createSourceFileForMainModule),
+        // and the file's text is the tree's.
         if (!Invocation.getLangOptions().hasFeature(Feature::ParserASTGen)) {
           Diagnostics.diagnose(SourceLoc(),
                                diag::error_fgc_slice_tree_needs_astgen, Path);
           return true;
         }
-        FGCSliceTrees.try_emplace(Path, *File.Tree);
+        auto Loaded = loadSyntaxTree(*CAS, *File.Tree, File.Text);
+        if (!Loaded) {
+          std::string What = "loading the syntax tree of " + Path.str().str();
+          Diagnostics.diagnose(SourceLoc(), diag::error_cas, What,
+                               toString(Loaded.takeError()));
+          return true;
+        }
+        FGCSliceTrees.try_emplace(Path, std::move(*Loaded));
       }
+      SliceFS->addFile(Path, 0,
+                       llvm::MemoryBuffer::getMemBufferCopy(File.Text, Path));
     }
     // The inputs are the slice's files, all of them and only them.
     llvm::StringSet<> InputPaths;
@@ -2054,18 +2062,17 @@ SourceFile *CompilerInstance::createSourceFileForMainModule(
   // without parsing it.
   auto tree = FGCSliceTrees.find(SourceMgr.getIdentifierForBuffer(bufferID));
   if (tree != FGCSliceTrees.end()) {
-    auto exported = loadSyntaxTreeForASTGen(*CAS, tree->second, *inputFile);
+    void *exported = tree->second.exportFor(*inputFile);
     if (!exported) {
-      std::string what = "loading the syntax tree of " + tree->first().str();
-      std::string why = toString(exported.takeError());
-      Context->Diags.diagnose(SourceLoc(), diag::error_cas, what, why);
+      std::string what = "building " + tree->first().str();
+      Context->Diags.diagnose(SourceLoc(), diag::error_cas, what,
+                              "the file's text isn't its syntax tree's");
     } else {
-      void *exportedFile = *exported;
       Context->evaluator.cacheOutput(ExportedSourceFileRequest{inputFile},
-                                     std::move(exportedFile));
+                                     std::move(exported));
 #if SWIFT_BUILD_SWIFT_SYNTAX
-      Context->addCleanup([exportedFile] {
-        swift_ASTGen_destroySourceFile(exportedFile);
+      Context->addCleanup([exported] {
+        swift_ASTGen_destroySourceFile(exported);
       });
 #endif
     }

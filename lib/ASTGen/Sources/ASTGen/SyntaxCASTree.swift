@@ -58,23 +58,29 @@ private struct CompilerSyntaxObjects: SyntaxObjectSource {
   }
 }
 
-/// Builds the `ExportedSourceFile` of `buffer` from a syntax tree stored in
-/// the CAS by SwiftSyntaxCAS, instead of parsing it. The tree's policy is
-/// read from its root's schema.
-@_cdecl("swift_ASTGen_loadSourceFile")
-public func loadSourceFile(
-  buffer: BridgedStringRef,
-  moduleName: BridgedStringRef,
-  filename: BridgedStringRef,
+/// A syntax tree loaded from the CAS, for the compiler to hold until it
+/// makes the file's `ExportedSourceFile`.
+private final class LoadedSyntaxTree {
+  let tree: SourceFileSyntax
+
+  init(_ tree: SourceFileSyntax) {
+    self.tree = tree
+  }
+}
+
+/// Loads a source file's syntax tree, stored in the CAS by SwiftSyntaxCAS,
+/// and gives its text. The tree's policy is read from its root's schema.
+@_cdecl("swift_ASTGen_loadSyntaxTree")
+public func loadSyntaxTree(
   objects: UnsafeMutableRawPointer,
   loadObject:
     @convention(c) (
       UnsafeMutableRawPointer, UInt64, UnsafeMutablePointer<BridgedSyntaxCASObject>
     ) -> Bool,
   root: UInt64,
+  text: UnsafeMutablePointer<BridgedStringRef>,
   error: UnsafeMutablePointer<BridgedStringRef>
-) -> UnsafeRawPointer? {
-  let buffer = UnsafeBufferPointer(start: buffer.data, count: buffer.count)
+) -> UnsafeMutableRawPointer? {
   let source = CompilerSyntaxObjects(context: objects, loadObject: loadObject)
   let tree: SourceFileSyntax
   do throws(CompilerSyntaxObjects.Failure) {
@@ -88,12 +94,29 @@ public func loadSourceFile(
     error.pointee = allocateBridgedString(failure.message)
     return nil
   }
+  let bytes = tree.syntaxTextBytes
+  let copy = UnsafeMutablePointer<UInt8>.allocate(capacity: bytes.count + 1)
+  _ = UnsafeMutableBufferPointer(start: copy, count: bytes.count).initialize(from: bytes)
+  copy[bytes.count] = 0
+  text.pointee = BridgedStringRef(data: copy, count: bytes.count)
+  return Unmanaged.passRetained(LoadedSyntaxTree(tree)).toOpaque()
+}
+
+/// Builds the `ExportedSourceFile` of `buffer` from a loaded tree, instead
+/// of parsing it: `buffer` must be the tree's text.
+@_cdecl("swift_ASTGen_exportSyntaxTree")
+public func exportSyntaxTree(
+  loaded: UnsafeMutableRawPointer,
+  buffer: BridgedStringRef,
+  moduleName: BridgedStringRef,
+  filename: BridgedStringRef
+) -> UnsafeRawPointer? {
+  let tree = Unmanaged<LoadedSyntaxTree>.fromOpaque(loaded).takeUnretainedValue().tree
+  let buffer = UnsafeBufferPointer(start: buffer.data, count: buffer.count)
   // Source locations are offsets into `buffer`: it must be the tree's text.
-  guard tree.syntaxTextBytes.elementsEqual(buffer) else {
-    error.pointee = allocateBridgedString("the file's text isn't its syntax tree's")
+  guard tree.totalLength.utf8Length == buffer.count, tree.syntaxTextBytes.elementsEqual(buffer) else {
     return nil
   }
-
   let exportedPtr = UnsafeMutablePointer<ExportedSourceFile>.allocate(capacity: 1)
   exportedPtr.initialize(
     to: .init(
@@ -104,4 +127,9 @@ public func loadSourceFile(
     )
   )
   return UnsafeRawPointer(exportedPtr)
+}
+
+@_cdecl("swift_ASTGen_destroySyntaxTree")
+public func destroySyntaxTree(loaded: UnsafeMutableRawPointer) {
+  Unmanaged<LoadedSyntaxTree>.fromOpaque(loaded).release()
 }

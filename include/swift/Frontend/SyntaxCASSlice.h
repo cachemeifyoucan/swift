@@ -38,8 +38,8 @@ class SourceFile;
 llvm::Expected<std::string> printSyntaxTree(llvm::cas::ObjectStore &CAS,
                                             llvm::cas::ObjectRef root);
 
-/// A file of a slice: its name and source text, and, if the file is one
-/// syntax tree, the tree's root object.
+/// A file of a slice: its name and source text, or, if the file is one
+/// syntax tree, the tree's root object (and no text: see loadSyntaxTree).
 struct SyntaxCASSliceFile {
   std::string Name;
   std::string Text;
@@ -66,12 +66,34 @@ struct SyntaxCASSlice {
 llvm::Expected<SyntaxCASSlice> loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS,
                                                    llvm::cas::ObjectRef root);
 
-/// Builds the ExportedSourceFile of \p SF from the syntax tree whose root
-/// object is \p tree, for ASTGen, instead of parsing \p SF. Its text must be
-/// the tree's.
-llvm::Expected<void *> loadSyntaxTreeForASTGen(llvm::cas::ObjectStore &CAS,
-                                               llvm::cas::ObjectRef tree,
-                                               const SourceFile &SF);
+/// A source file's syntax tree, loaded from the CAS, from which ASTGen builds
+/// the file instead of parsing it.
+class LoadedSyntaxTree {
+  void *Tree = nullptr;
+  /// The number of objects loaded, with the schema.
+  size_t NumObjects = 0;
+
+public:
+  LoadedSyntaxTree(void *Tree, size_t NumObjects)
+      : Tree(Tree), NumObjects(NumObjects) {}
+  LoadedSyntaxTree(LoadedSyntaxTree &&other)
+      : Tree(other.Tree), NumObjects(other.NumObjects) {
+    other.Tree = nullptr;
+  }
+  LoadedSyntaxTree(const LoadedSyntaxTree &) = delete;
+  LoadedSyntaxTree &operator=(const LoadedSyntaxTree &) = delete;
+  ~LoadedSyntaxTree();
+
+  /// The ExportedSourceFile of \p SF, built from the tree; null if \p SF's
+  /// text isn't the tree's.
+  void *exportFor(const SourceFile &SF) const;
+};
+
+/// Loads the syntax tree whose root object is \p tree, and its text into
+/// \p text.
+llvm::Expected<LoadedSyntaxTree> loadSyntaxTree(llvm::cas::ObjectStore &CAS,
+                                                llvm::cas::ObjectRef tree,
+                                                std::string &text);
 
 } // namespace swift
 

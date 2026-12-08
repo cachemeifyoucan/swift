@@ -36,6 +36,7 @@
 #include "swift/Frontend/CachedDiagnostics.h"
 #include "swift/Frontend/DiagnosticVerifier.h"
 #include "swift/Frontend/FrontendOptions.h"
+#include "swift/Frontend/SyntaxCASSlice.h"
 #include "swift/Frontend/ModuleInterfaceSupport.h"
 #include "swift/IRGen/TBDGen.h"
 #include "swift/Migrator/MigratorOptions.h"
@@ -607,7 +608,7 @@ class CompilerInstance {
   std::string CASIDForPCH;
   /// The files of a slice (`-fgc-slice-root`) that are syntax trees, by path:
   /// ASTGen builds them from their trees.
-  llvm::StringMap<llvm::cas::ObjectRef> FGCSliceTrees;
+  llvm::StringMap<LoadedSyntaxTree> FGCSliceTrees;
 
   SourceManager SourceMgr;
   DiagnosticEngine Diagnostics{SourceMgr};

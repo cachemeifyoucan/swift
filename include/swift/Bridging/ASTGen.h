@@ -68,18 +68,28 @@ void *_Nullable swift_ASTGen_parseSourceFile(BridgedStringRef buffer,
                                              BridgedGeneratedSourceFileKind);
 void swift_ASTGen_destroySourceFile(void *_Nonnull sourceFile);
 
-/// Builds the ExportedSourceFile of `buffer` from the syntax tree whose root
-/// object has the handle `root`, stored by SwiftSyntaxCAS, instead of parsing
-/// `buffer`, which must be the tree's text. `loadObject` gives the object of
-/// a handle, and returns false if it can't. Returns null, and the reason in
-/// `error` (to free with swift_ASTGen_freeBridgedString), if the tree can't
-/// be loaded, isn't a source file, or isn't `buffer`'s.
-void *_Nullable swift_ASTGen_loadSourceFile(
-    BridgedStringRef buffer, BridgedStringRef moduleName,
-    BridgedStringRef filename, void *_Nonnull objects,
+/// Loads the syntax tree whose root object has the handle `root`, stored by
+/// SwiftSyntaxCAS: `loadObject` gives the object of a handle, and returns
+/// false if it can't. Returns the tree, and its text in `text` (to free with
+/// swift_ASTGen_freeBridgedString); or null, and the reason in `error` (to
+/// free likewise), if it can't be loaded or isn't a source file.
+void *_Nullable swift_ASTGen_loadSyntaxTree(
+    void *_Nonnull objects,
     bool (*_Nonnull loadObject)(void *_Nonnull objects, uint64_t handle,
                                 BridgedSyntaxCASObject *_Nonnull object),
-    uint64_t root, BridgedStringRef *_Nonnull error);
+    uint64_t root, BridgedStringRef *_Nonnull text,
+    BridgedStringRef *_Nonnull error);
+
+/// Builds the ExportedSourceFile of `buffer`, which must be the text of
+/// `tree` (from swift_ASTGen_loadSyntaxTree), from the tree, instead of
+/// parsing it. Returns null if `buffer` isn't the tree's text.
+void *_Nullable swift_ASTGen_exportSyntaxTree(void *_Nonnull tree,
+                                              BridgedStringRef buffer,
+                                              BridgedStringRef moduleName,
+                                              BridgedStringRef filename);
+
+/// Destroys a tree from swift_ASTGen_loadSyntaxTree.
+void swift_ASTGen_destroySyntaxTree(void *_Nonnull tree);
 
 /// Check whether the given source file round-trips correctly. Returns 0 if
 /// round-trip succeeded, non-zero otherwise.
