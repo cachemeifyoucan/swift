@@ -54,6 +54,10 @@ struct SyntaxCASSliceFile {
 struct SyntaxCASSlice {
   std::vector<SyntaxCASSliceFile> Files;
   std::string Exclusions;
+  /// The units the compile emits (v3's `unit <name>` lines), by first SIL
+  /// name: a partition (see swift/SIL/FGCPartition.h). Empty for a compile
+  /// of primary files.
+  std::vector<std::string> Units;
 };
 
 /// Loads the slice whose root object is \p root.
@@ -66,7 +70,8 @@ struct SyntaxCASSlice {
 /// be one segment, `tree`: the root's next reference is the file's syntax
 /// tree, which ASTGen builds the file from, without parsing it; optionally
 /// followed by `lines`, then pairs `<offset> <line>`, the file's line table.
-/// The last reference's data is the exclusions.
+/// After the files, v3 can name the units to emit, `unit <name>` each. The
+/// last reference's data is the exclusions.
 llvm::Expected<SyntaxCASSlice> loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS,
                                                    llvm::cas::ObjectRef root);
 

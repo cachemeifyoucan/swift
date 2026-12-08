@@ -40,6 +40,7 @@
 #include "swift/Frontend/ModuleInterfaceLoader.h"
 #include "swift/Frontend/SyntaxCASSlice.h"
 #include "swift/Parse/Lexer.h"
+#include "swift/SIL/FGCPartition.h"
 #include "swift/SIL/SILModule.h"
 #include "swift/SILOptimizer/PassManager/Passes.h"
 #include "swift/SILOptimizer/Utils/Generics.h"
@@ -912,6 +913,10 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
     }
     if (BadInputs)
       return true;
+    // A root that names units makes the compile a partition's: it emits
+    // them, from whichever files they're in.
+    if (!Slice->Units.empty())
+      fgc::setUnitsToEmit(std::move(Slice->Units));
     SmallString<128> Exclusions(CASOpts.FGCSliceDirectory);
     llvm::sys::path::append(Exclusions, "exclusions.txt");
     SliceFS->addFile(Exclusions, 0,

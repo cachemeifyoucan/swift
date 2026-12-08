@@ -33,6 +33,7 @@
 #include "swift/Basic/LLVM.h"
 #include "llvm/ADT/StringSet.h"
 #include <string>
+#include <vector>
 
 namespace swift {
 
@@ -45,6 +46,10 @@ namespace fgc {
 
 /// Whether this compile is a partition's or a file's type-level output.
 bool isPartitionMode();
+
+/// Makes this compile a partition's, emitting \p units (by name), as a
+/// slice's root asks.
+void setUnitsToEmit(std::vector<std::string> units);
 
 /// The units this compile emits, by name, if it is a partition's.
 const llvm::StringSet<> *unitsToEmit(ASTContext &ctx);

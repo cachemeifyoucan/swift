@@ -43,6 +43,19 @@
 // RUN:   -cas-path %t/cas 2>&1 | %FileCheck %s --check-prefix=BAD-LINES
 // BAD-LINES: error: CAS error encountered during loading the slice: malformed slice root: bad line table
 
+// A root that names units makes the compile a partition's: with no primary
+// file, it emits just them.
+// RUN: llvm-cas make-node --cas %t/cas --data %t/root-units.data @%t/file.casid @%t/exclusions.casid > %t/root-units.casid
+// RUN: %target-swift-frontend -emit-silgen -parse-stdlib -parse-as-library -module-name M /fgc-slice/a.swift \
+// RUN:   -enable-experimental-feature ParserASTGen -fgc-slice-root @%t/root-units.casid -cache-compile-job \
+// RUN:   -cas-path %t/cas -o - 2>/dev/null | %FileCheck %s --check-prefix=UNITS
+// UNITS: sil [ossa] @$s1M8fromTreeyyF : $@convention(thin) () -> ()
+// RUN: llvm-cas make-node --cas %t/cas --data %t/root-other-unit.data @%t/file.casid @%t/exclusions.casid > %t/root-other-unit.casid
+// RUN: %target-swift-frontend -emit-silgen -parse-stdlib -parse-as-library -module-name M /fgc-slice/a.swift \
+// RUN:   -enable-experimental-feature ParserASTGen -fgc-slice-root @%t/root-other-unit.casid -cache-compile-job \
+// RUN:   -cas-path %t/cas -o - 2>/dev/null | %FileCheck %s --check-prefix=OTHER-UNIT
+// OTHER-UNIT-NOT: sil [ossa] @$s1M8fromTreeyyF
+
 // A tree is built by ASTGen only.
 // RUN: not %target-swift-frontend -typecheck -parse-stdlib -parse-as-library -module-name M /fgc-slice/a.swift \
 // RUN:   -fgc-slice-root @%t/root.casid -cache-compile-job -cas-path %t/cas 2>&1 \
@@ -90,6 +103,8 @@ objects = {
     "root": b"fgc.slice.v3\nfile a.swift\ntree\nend\nexclusions\n",
     "tree-and-text": b"fgc.slice.v3\nfile a.swift\ntree\ntext 1\n\n\nend\nexclusions\n",
     "root-lines": b"fgc.slice.v3\nfile a.swift\ntree\nlines 0 10\nend\nexclusions\n",
+    "root-units": b"fgc.slice.v3\nfile a.swift\ntree\nend\nunit $s1M8fromTreeyyF\nexclusions\n",
+    "root-other-unit": b"fgc.slice.v3\nfile a.swift\ntree\nend\nunit $s1M5otheryyF\nexclusions\n",
     "bad-lines": b"fgc.slice.v3\nfile a.swift\ntree\nlines 5 3 2 4\nend\nexclusions\n",
 }
 for name, data in objects.items():

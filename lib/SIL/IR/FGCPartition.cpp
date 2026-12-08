@@ -36,8 +36,17 @@ static llvm::cl::opt<std::string> ExcludeUnitsPath(
                    "the units named in this file (one per line, by first SIL "
                    "name), which partitions emit"));
 
+/// The units a slice's root asks this compile to emit.
+static std::optional<llvm::StringSet<>> RootUnits;
+
 bool fgc::isPartitionMode() {
-  return !EmitUnitsPath.empty() || !ExcludeUnitsPath.empty();
+  return RootUnits || !EmitUnitsPath.empty() || !ExcludeUnitsPath.empty();
+}
+
+void fgc::setUnitsToEmit(std::vector<std::string> units) {
+  RootUnits.emplace();
+  for (auto &unit : units)
+    RootUnits->insert(unit);
 }
 
 namespace {
@@ -70,6 +79,8 @@ struct UnitList {
 } // end anonymous namespace
 
 const llvm::StringSet<> *fgc::unitsToEmit(ASTContext &ctx) {
+  if (RootUnits)
+    return &*RootUnits;
   static UnitList list;
   return list.get(ctx, EmitUnitsPath);
 }
