@@ -17,6 +17,22 @@
 // PART-DAG: sil hidden_external @$s1M6helper33_{{.*}}LLyS2iF :
 // PART-NOT: sil {{.*}}@$s1M1SV1xSivg :
 
+// The same partition with no primary file: every file is an input, and the
+// partition's units are emitted in the module's context. Its code is the
+// same as with a primary file.
+// RUN: %target-swift-frontend -emit-silgen -parse-as-library -module-name M %t/a.swift %t/b.swift \
+// RUN:   -Xllvm -swift-fgc-emit-units=%t/partition.txt -o - | %FileCheck %s --check-prefix=PART
+// RUN: %target-swift-frontend -emit-ir -parse-as-library -module-name M %t/a.swift -primary-file %t/b.swift \
+// RUN:   -Xllvm -swift-fgc-emit-units=%t/partition.txt -o %t/anchored.ll
+// RUN: %target-swift-frontend -emit-ir -parse-as-library -module-name M %t/a.swift %t/b.swift \
+// RUN:   -Xllvm -swift-fgc-emit-units=%t/partition.txt -o %t/module.ll
+// RUN: sed -n '/^define .*@"\$s1M4useryS2iF"/,/^}/p' %t/anchored.ll > %t/anchored-user.ll
+// RUN: sed -n '/^define .*@"\$s1M4useryS2iF"/,/^}/p' %t/module.ll > %t/module-user.ll
+// RUN: diff %t/anchored-user.ll %t/module-user.ll
+// The internal unit `other` is defined, though nothing in the object uses it.
+// RUN: %FileCheck %s --check-prefix=MODULE-IR < %t/module.ll
+// MODULE-IR: define hidden swiftcc i64 @"$s1M5otheryS2iF"
+
 // The transparent `twice` (a unit of a.swift, not in the partition) isn't
 // inlined into `user`, even though they share a file.
 // RUN: %target-swift-frontend -emit-sil -parse-as-library -module-name M %t/a.swift -primary-file %t/b.swift \

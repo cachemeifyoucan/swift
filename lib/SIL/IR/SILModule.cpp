@@ -140,6 +140,7 @@ SILModule::SILModule(llvm::PointerUnion<FileUnit *, ModuleDecl *> context,
     AssociatedDeclContext = file;
   } else {
     AssociatedDeclContext = cast<ModuleDecl *>(context);
+    IsPartition = fgc::isPartitionMode();
   }
   TheSwiftModule = AssociatedDeclContext->getParentModule();
 

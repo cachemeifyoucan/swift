@@ -91,7 +91,7 @@ class AlwaysEmitConformanceMetadataPreservation : public SILModuleTransform {
 
     SmallVector<Decl *> TopLevelDecls;
     if (M.getSwiftModule()->isMainModule()) {
-      if (M.isWholeModule()) {
+      if (M.hasModuleContext()) {
         for (const auto File : M.getSwiftModule()->getFiles())
           File->getTopLevelDecls(TopLevelDecls);
       } else {

@@ -789,6 +789,9 @@ bool irgen::isSpecializedNominalTypeMetadataStaticallyAddressable(
         if (nominalFile != moduleFile) {
           return false;
         }
+      } else if (IGM.getSILModule().hasModuleContext()) {
+        // A partition (see FGCPartition.h): no type's accessor is in it.
+        return false;
       }
     }
     break;

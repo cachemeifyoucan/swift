@@ -2580,10 +2580,9 @@ ASTLoweringRequest::evaluate(Evaluator &evaluator,
       SGM.emitSymbolSource(std::move(Source));
   }
 
-  if (auto *units = fgc::unitsToEmit(ctx);
-      units && isa<FileUnit *>(desc.context)) {
+  if (auto *units = fgc::unitsToEmit(ctx)) {
     // A partition: its units, from any file of the module, instead of the
-    // primary file.
+    // primary file or the whole module.
     SGM.emitPartitionUnits(*units);
   } else {
     // Emit any whole-files needed.

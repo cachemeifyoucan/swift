@@ -242,6 +242,10 @@ private:
   /// \sa getAssociatedContext
   const DeclContext *AssociatedDeclContext;
 
+  /// Whether this module is a partition's, compiled in the module's context
+  /// (see isWholeModule()).
+  bool IsPartition = false;
+
   /// Lookup table for SIL functions. This needs to be declared before \p
   /// functions so that the destructor of \p functions is called first.
   llvm::StringMap<SILFunction *> FunctionTable;
@@ -683,7 +687,17 @@ public:
 
   /// Returns true if this SILModule really contains the whole module, i.e.
   /// optimizations can assume that they see the whole module.
+  ///
+  /// A partition (see FGCPartition.h) is compiled in the context of the
+  /// whole module, but emits only some of its functions: other objects
+  /// define and use the rest, so it doesn't see the whole module.
   bool isWholeModule() const {
+    return hasModuleContext() && !IsPartition;
+  }
+
+  /// Whether this SILModule is compiled in the context of the whole module
+  /// (its associated context is the ModuleDecl), rather than of a file.
+  bool hasModuleContext() const {
     return isa<ModuleDecl>(AssociatedDeclContext);
   }
 

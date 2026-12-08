@@ -4417,6 +4417,9 @@ IRGenModule::getAddrOfLLVMVariableOrGOTEquivalent(LinkEntity entity) {
     if (!mod.isWholeModule()) {
       // In non-WMO builds, the associated context of the SILModule must
       // be a source file. Every source file is its own translation unit.
+      // (Or a partition's, the module: see FGCPartition.h. Then no entity
+      // of the module is in this translation unit's file, and everything
+      // but imported entities is referenced indirectly.)
       auto *modDC = mod.getAssociatedContext();
       auto *modSF = modDC->getModuleScopeContext();
       assert(modSF != nullptr);
