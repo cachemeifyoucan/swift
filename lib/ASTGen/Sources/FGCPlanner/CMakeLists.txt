@@ -30,6 +30,7 @@ add_pure_swift_host_library(FGCSlice STATIC
   "${SWIFT_FGC_PLANNER_SOURCES}/FGCSlice/FileViews.swift"
   "${SWIFT_FGC_PLANNER_SOURCES}/FGCSlice/Slicer.swift"
   "${SWIFT_FGC_PLANNER_SOURCES}/FGCSlice/TreeSliceWriter.swift"
+  "${SWIFT_FGC_PLANNER_SOURCES}/FGCSlice/ViewChanges.swift"
   "${SWIFT_FGC_PLANNER_SOURCES}/FGCSlice/Writer.swift"
 
   SWIFT_DEPENDENCIES

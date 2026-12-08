@@ -24,6 +24,9 @@
 #include <dlfcn.h>
 #include "llvm/CAS/ActionCache.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/raw_ostream.h"
 #include <deque>
 #include <mutex>
 
@@ -504,13 +507,20 @@ static std::string plannerIdentity() {
 llvm::Expected<ObjectRef> swift::storeFGCModuleRoot(
     llvm::cas::ObjectStore &CAS,
     ArrayRef<std::pair<std::string, std::string>> files, StringRef moduleName,
-    bool views, llvm::cas::ActionCache *cache) {
+    bool views, llvm::cas::ActionCache *cache, StringRef planDirectory) {
 #if SWIFT_BUILD_SWIFT_SYNTAX
   struct Stored {
     std::optional<ObjectRef> Tree, Interface;
     std::string Error;
   };
   std::vector<Stored> stored(files.size());
+  bool timing = getenv("FGC_PLANNER_TIMING");
+  auto started = std::chrono::steady_clock::now();
+  auto elapsed = [&] {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                         started)
+        .count();
+  };
   // Each file on its own, in parallel: parsing and encoding are the work.
   {
     llvm::DefaultThreadPool pool;
@@ -562,63 +572,252 @@ llvm::Expected<ObjectRef> swift::storeFGCModuleRoot(
                            "give an interface");
   }
   auto plain = storeRoot({});
+  if (timing)
+    llvm::errs() << llvm::format("fgc scan: %zu trees and interfaces stored in "
+                                 "%.2f s\n",
+                                 files.size(), elapsed());
   if (!plain || !views)
     return plain;
 
   // Each file's view, narrowed to what it can see: planned from all the
   // files at once, and cached by their trees (the root without views) and
   // the planner, this library.
-  std::string keyData = "fgc.file.views.key.v1\n" + plannerIdentity() +
+  std::string keyData = "fgc.file.views.key.v2\n" + plannerIdentity() +
                         "\nmodule " + moduleName.str() + "\n";
   auto key = CAS.store({*plain}, ArrayRef<char>(keyData.data(), keyData.size()));
   if (!key)
     return key.takeError();
+  // Where the module's last plan is remembered.
+  std::optional<std::string> planPointer;
+  if (!planDirectory.empty() && !moduleName.empty()) {
+    SmallString<128> path(planDirectory);
+    llvm::sys::path::append(path, moduleName + ".plan");
+    planPointer = path.str().str();
+  }
+  // Points the module's last plan at \p plan: written whole, then renamed
+  // into place, so concurrent scans read either plan.
+  auto rememberPlan = [&](ObjectRef plan) {
+    if (!planPointer)
+      return;
+    llvm::sys::fs::create_directories(planDirectory);
+    SmallString<128> temporary;
+    int fd;
+    if (llvm::sys::fs::createUniqueFile(*planPointer + ".%%%%%%", fd, temporary))
+      return;
+    {
+      llvm::raw_fd_ostream out(fd, /*shouldClose=*/true);
+      out << CAS.getID(plan).toString();
+    }
+    if (llvm::sys::fs::rename(temporary, *planPointer))
+      llvm::sys::fs::remove(temporary);
+  };
   if (cache) {
     auto cached = cache->get(CAS.getID(*key));
     if (!cached)
       return cached.takeError();
     if (*cached) {
-      if (auto list = CAS.getReference(**cached)) {
-        if (auto proxy = CAS.getProxy(*list)) {
+      if (auto planRef = CAS.getReference(**cached)) {
+        auto plan = CAS.getProxy(*planRef);
+        auto list = plan && plan->getNumReferences() == 3
+                        ? CAS.getProxy(plan->getReference(1))
+                        : llvm::Expected<ObjectProxy>(llvm::createStringError(
+                              llvm::inconvertibleErrorCode(), "not a plan"));
+        if (!plan)
+          llvm::consumeError(plan.takeError());
+        if (list) {
           SmallVector<ObjectRef> fileViews;
-          for (size_t i = 0, e = proxy->getNumReferences(); i != e; ++i)
-            fileViews.push_back(proxy->getReference(i));
-          if (fileViews.size() == files.size())
+          for (size_t i = 0, e = list->getNumReferences(); i != e; ++i)
+            fileViews.push_back(list->getReference(i));
+          if (fileViews.size() == files.size()) {
+            if (timing)
+              llvm::errs() << llvm::format(
+                  "fgc scan: views from the cache at %.2f s\n", elapsed());
+            rememberPlan(*planRef);
             return storeRoot(fileViews);
+          }
         } else {
-          llvm::consumeError(proxy.takeError());
+          llvm::consumeError(list.takeError());
         }
       }
     }
   }
+  struct PreviousPlan {
+    std::vector<FGCModuleFile> Files;
+    SmallVector<ObjectRef> Views, Dependencies;
+  };
+  std::optional<PreviousPlan> previous;
+  if (planPointer) {
+    if (auto buffer = llvm::MemoryBuffer::getFile(*planPointer)) {
+      auto loadPlan = [&]() -> std::optional<PreviousPlan> {
+        auto id = CAS.parseID((*buffer)->getBuffer().trim());
+        if (!id) {
+          llvm::consumeError(id.takeError());
+          return std::nullopt;
+        }
+        auto ref = CAS.getReference(*id);
+        if (!ref)
+          return std::nullopt;
+        auto plan = CAS.getProxy(*ref);
+        if (!plan || plan->getNumReferences() != 3 ||
+            !plan->getData().starts_with("fgc.plan.v1\n")) {
+          if (!plan)
+            llvm::consumeError(plan.takeError());
+          return std::nullopt;
+        }
+        PreviousPlan result;
+        auto files = loadFGCModuleRoot(CAS, plan->getReference(0));
+        auto views = CAS.getProxy(plan->getReference(1));
+        auto dependencies = CAS.getProxy(plan->getReference(2));
+        if (!files || !views || !dependencies) {
+          if (!files)
+            llvm::consumeError(files.takeError());
+          if (!views)
+            llvm::consumeError(views.takeError());
+          if (!dependencies)
+            llvm::consumeError(dependencies.takeError());
+          return std::nullopt;
+        }
+        result.Files = std::move(*files);
+        for (size_t i = 0, e = views->getNumReferences(); i != e; ++i)
+          result.Views.push_back(views->getReference(i));
+        for (size_t i = 0, e = dependencies->getNumReferences(); i != e; ++i)
+          result.Dependencies.push_back(dependencies->getReference(i));
+        if (result.Views.size() != result.Files.size() ||
+            result.Dependencies.size() != result.Files.size())
+          return std::nullopt;
+        return result;
+      };
+      previous = loadPlan();
+    }
+  }
+
   std::vector<BridgedStringRef> paths, buffers;
   for (auto &file : files) {
     paths.push_back(BridgedStringRef(file.first));
     buffers.push_back(BridgedStringRef(file.second));
   }
+  // What changed since the last plan.
+  std::vector<uint8_t> state(files.size(), 0);
+  std::vector<std::string> previousTexts(files.size()), previousDependencyTexts(files.size());
+  std::vector<std::optional<size_t>> previousIndex(files.size());
+  std::vector<std::string> removedPaths, removedTexts;
+  if (previous) {
+    llvm::StringMap<size_t> byPath;
+    for (size_t j = 0, e = previous->Files.size(); j != e; ++j)
+      byPath[previous->Files[j].Path] = j;
+    llvm::StringSet<> current;
+    for (size_t i = 0, e = files.size(); i != e; ++i) {
+      current.insert(files[i].first);
+      auto found = byPath.find(files[i].first);
+      if (found == byPath.end())
+        continue;
+      size_t j = found->second;
+      previousIndex[i] = j;
+      auto dependencies = CAS.getProxy(previous->Dependencies[j]);
+      if (!dependencies)
+        return dependencies.takeError();
+      previousDependencyTexts[i] = dependencies->getData().str();
+      if (previous->Files[j].Tree == *stored[i].Tree) {
+        state[i] = 1;
+        continue;
+      }
+      state[i] = 2;
+      auto loaded = loadSyntaxTree(CAS, previous->Files[j].Tree, previousTexts[i]);
+      if (!loaded)
+        return loaded.takeError();
+    }
+    for (auto &file : previous->Files) {
+      if (current.contains(file.Path))
+        continue;
+      std::string text;
+      auto loaded = loadSyntaxTree(CAS, file.Tree, text);
+      if (!loaded)
+        return loaded.takeError();
+      removedPaths.push_back(file.Path);
+      removedTexts.push_back(std::move(text));
+    }
+  }
+  std::vector<BridgedStringRef> previousBuffers, previousDependencies, removedPathRefs, removedBuffers;
+  for (size_t i = 0, e = files.size(); i != e; ++i) {
+    previousBuffers.push_back(BridgedStringRef(previousTexts[i]));
+    previousDependencies.push_back(BridgedStringRef(previousDependencyTexts[i]));
+  }
+  for (size_t i = 0, e = removedPaths.size(); i != e; ++i) {
+    removedPathRefs.push_back(BridgedStringRef(removedPaths[i]));
+    removedBuffers.push_back(BridgedStringRef(removedTexts[i]));
+  }
+  bool verify = getenv("FGC_PLANNER_VERIFY");
+
   SyntaxCASObjectSink sink(CAS);
-  std::vector<uint64_t> handles(files.size());
-  if (!swift_ASTGen_storeFGCFileViews(BridgedStringRef(moduleName),
-                                      paths.data(), buffers.data(),
-                                      files.size(), &sink,
-                                      SyntaxCASObjectSink::store,
-                                      handles.data()))
+  std::vector<uint64_t> handles(files.size()), dependencyHandles(files.size());
+  std::vector<uint8_t> planned(files.size(), 1);
+  if (!swift_ASTGen_storeFGCFileViews(
+          BridgedStringRef(moduleName), paths.data(), buffers.data(),
+          files.size(), &sink, SyntaxCASObjectSink::store,
+          previous ? state.data() : nullptr, previousBuffers.data(),
+          previousDependencies.data(), removedPathRefs.data(),
+          removedBuffers.data(), removedPaths.size(), verify, handles.data(),
+          planned.data(), dependencyHandles.data()))
     return llvm::createStringError(
         llvm::inconvertibleErrorCode(),
         "planning the views of the module's files" +
             (sink.Error.empty() ? "" : ": " + sink.Error));
-  SmallVector<ObjectRef> fileViews;
-  for (uint64_t handle : handles)
-    fileViews.push_back(sink.Refs[handle]);
+  SmallVector<ObjectRef> fileViews, fileDependencies;
+  size_t reused = 0, mismatches = 0;
+  for (size_t i = 0, e = files.size(); i != e; ++i) {
+    if (planned[i] || !previousIndex[i]) {
+      fileViews.push_back(sink.Refs[handles[i]]);
+      fileDependencies.push_back(sink.Refs[dependencyHandles[i]]);
+      continue;
+    }
+    size_t j = *previousIndex[i];
+    ++reused;
+    if (verify) {
+      // Planned anyway: a view kept must be the view planned.
+      if (sink.Refs[handles[i]] != previous->Views[j]) {
+        ++mismatches;
+        llvm::errs() << "fgc planner verify: the view of " << files[i].first
+                     << " was kept but changed\n";
+      }
+      fileViews.push_back(sink.Refs[handles[i]]);
+      fileDependencies.push_back(sink.Refs[dependencyHandles[i]]);
+      continue;
+    }
+    fileViews.push_back(previous->Views[j]);
+    fileDependencies.push_back(previous->Dependencies[j]);
+  }
+  if (timing || verify)
+    llvm::errs() << llvm::format(
+        "fgc scan: views planned and stored at %.2f s (%zu objects stored; "
+        "%zu views kept from the last plan%s)\n",
+        elapsed(), sink.Refs.size(), reused,
+        verify ? (", " + std::to_string(mismatches) + " of them changed")
+                     .c_str()
+               : "");
+
+  // The plan: the files' trees, their views and the views' dependencies;
+  // cached by the trees, and remembered as the module's last.
+  std::string listData = "fgc.file.views.v1\n";
+  auto list =
+      CAS.store(fileViews, ArrayRef<char>(listData.data(), listData.size()));
+  if (!list)
+    return list.takeError();
+  std::string dependenciesData = "fgc.file.view.dependencies.v1\n";
+  auto dependencies = CAS.store(
+      fileDependencies,
+      ArrayRef<char>(dependenciesData.data(), dependenciesData.size()));
+  if (!dependencies)
+    return dependencies.takeError();
+  std::string planData = "fgc.plan.v1\n" + moduleName.str() + "\n";
+  auto plan = CAS.store({*plain, *list, *dependencies},
+                        ArrayRef<char>(planData.data(), planData.size()));
+  if (!plan)
+    return plan.takeError();
   if (cache) {
-    std::string listData = "fgc.file.views.v1\n";
-    auto list =
-        CAS.store(fileViews, ArrayRef<char>(listData.data(), listData.size()));
-    if (!list)
-      return list.takeError();
-    if (auto error = cache->put(CAS.getID(*key), CAS.getID(*list)))
+    if (auto error = cache->put(CAS.getID(*key), CAS.getID(*plan)))
       return std::move(error);
   }
+  rememberPlan(*plan);
   return storeRoot(fileViews);
 #else
   return llvm::createStringError(llvm::inconvertibleErrorCode(),

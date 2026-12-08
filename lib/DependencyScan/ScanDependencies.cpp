@@ -506,10 +506,14 @@ private:
                          (*buffer)->getBuffer().str());
     }
     const auto &invocation = instance.getInvocation();
+    // The module's last plan is kept beside the CAS.
+    std::string planDirectory;
+    if (!invocation.getCASOptions().Config.CASPath.empty())
+      planDirectory = invocation.getCASOptions().Config.CASPath + "/fgc-plans";
     auto root = storeFGCModuleRoot(scanner.getCAS(), files,
                                    invocation.getModuleName(),
                                    invocation.getCASOptions().ScanFGCFileViews,
-                                   &instance.getActionCache());
+                                   &instance.getActionCache(), planDirectory);
     if (!root) {
       instance.getDiags().diagnose(SourceLoc(), diag::error_cas,
                                    "storing the module root",

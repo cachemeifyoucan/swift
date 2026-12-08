@@ -29,12 +29,19 @@
 // A-SYMBOLS: T _$s4Test5fromAyyF
 // A-SYMBOLS: U _$s4Test5fromByyF
 
+// The scan remembers the module's plan beside the CAS.
+// RUN: ls %t/cas/fgc-plans/Test.plan
+
 // A new function in b.swift, which a.swift can't see: a.swift's compile hits.
+// The scan plans b.swift's view again, and keeps a.swift's (checked: with
+// FGC_PLANNER_VERIFY, it plans every view and compares).
 // RUN: cp %t/b-new-function.swift %t/b.swift
-// RUN: %target-swift-frontend -scan-dependencies -module-name Test -parse-stdlib -parse-as-library \
-// RUN:   -disable-implicit-string-processing-module-import -disable-implicit-concurrency-module-import \
-// RUN:   %t/a.swift %t/b.swift -o %t/deps2.json -cache-compile-job -cas-path %t/cas \
-// RUN:   -scan-dependencies-fgc-file-views
+// RUN: env FGC_PLANNER_VERIFY=1 %target-swift-frontend -scan-dependencies -module-name Test -parse-stdlib \
+// RUN:   -parse-as-library -disable-implicit-string-processing-module-import \
+// RUN:   -disable-implicit-concurrency-module-import %t/a.swift %t/b.swift -o %t/deps2.json \
+// RUN:   -cache-compile-job -cas-path %t/cas -scan-dependencies-fgc-file-views 2>&1 \
+// RUN:   | %FileCheck %s --check-prefix=KEPT
+// KEPT: fgc scan: views planned and stored at {{.*}} 1 views kept from the last plan, 0 of them changed
 // RUN: %{python} %S/Inputs/BuildCommandExtractor.py %t/deps2.json Test > %t/Test2.cmd
 // RUN: %target-swift-frontend -c -primary-file %t/a.swift %t/b.swift @%t/Test2.cmd -module-name Test \
 // RUN:   -parse-stdlib -parse-as-library -cache-compile-job -cas-path %t/cas -o %t/a.o \
@@ -44,12 +51,15 @@
 // RUN:   -Rcache-compile-job 2>&1 | %FileCheck %s --check-prefix=B-MISS
 // A-HIT: remark: replay output file '{{.*}}a.o'
 
-// A defaulted parameter of the function a.swift calls: it misses.
+// A defaulted parameter of the function a.swift calls: it misses, and the
+// scan plans both views again.
 // RUN: cp %t/b-parameter.swift %t/b.swift
-// RUN: %target-swift-frontend -scan-dependencies -module-name Test -parse-stdlib -parse-as-library \
-// RUN:   -disable-implicit-string-processing-module-import -disable-implicit-concurrency-module-import \
-// RUN:   %t/a.swift %t/b.swift -o %t/deps3.json -cache-compile-job -cas-path %t/cas \
-// RUN:   -scan-dependencies-fgc-file-views
+// RUN: env FGC_PLANNER_VERIFY=1 %target-swift-frontend -scan-dependencies -module-name Test -parse-stdlib \
+// RUN:   -parse-as-library -disable-implicit-string-processing-module-import \
+// RUN:   -disable-implicit-concurrency-module-import %t/a.swift %t/b.swift -o %t/deps3.json \
+// RUN:   -cache-compile-job -cas-path %t/cas -scan-dependencies-fgc-file-views 2>&1 \
+// RUN:   | %FileCheck %s --check-prefix=PLANNED
+// PLANNED: fgc scan: views planned and stored at {{.*}} 0 views kept from the last plan, 0 of them changed
 // RUN: %{python} %S/Inputs/BuildCommandExtractor.py %t/deps3.json Test > %t/Test3.cmd
 // RUN: %target-swift-frontend -c -primary-file %t/a.swift %t/b.swift @%t/Test3.cmd -module-name Test \
 // RUN:   -parse-stdlib -parse-as-library -cache-compile-job -cas-path %t/cas -o %t/a.o \

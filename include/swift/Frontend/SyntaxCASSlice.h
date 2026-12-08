@@ -138,12 +138,15 @@ struct FGCModuleFile {
 /// `file <path>` and `tree` (one reference) or `tree interface` (two). With
 /// \p views, also each file's view of the module (`tree interface view`,
 /// three), narrowed to what it can see: planned once for the same trees, and
-/// then from \p cache.
+/// then from \p cache. With \p planDirectory, the module's last plan is
+/// remembered there, and a later scan plans again only the views its changes
+/// can change.
 llvm::Expected<llvm::cas::ObjectRef>
 storeFGCModuleRoot(llvm::cas::ObjectStore &CAS,
                    ArrayRef<std::pair<std::string, std::string>> files,
                    StringRef moduleName = "", bool views = false,
-                   llvm::cas::ActionCache *cache = nullptr);
+                   llvm::cas::ActionCache *cache = nullptr,
+                   StringRef planDirectory = "");
 
 /// A file's view of its module: the files it has something of, each a tree
 /// (`Name` is the file's path), and what it is complete for, for the

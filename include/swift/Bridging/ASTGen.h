@@ -110,6 +110,13 @@ bool swift_ASTGen_storeSyntaxTrees(
 /// declarations of the other files it can see, as interfaces, with what the
 /// view is complete for (`fgc.file.view.v1`). Returns false if planning or
 /// storing failed; else each view's handle in `views`.
+///
+/// With a previous plan (`previousState` not null: per file, 0 new, 1
+/// unchanged, 2 changed with its previous text in `previousBuffers`; each
+/// previous view's dependencies; the removed files), only the views the
+/// changes can change are planned, and `planned` says which: the others are
+/// the previous ones. With `verify`, all are planned. A planned view's
+/// dependencies' handle is in `dependencies`.
 bool swift_ASTGen_storeFGCFileViews(
     BridgedStringRef module, const BridgedStringRef *_Nonnull paths,
     const BridgedStringRef *_Nonnull buffers, size_t count,
@@ -118,7 +125,13 @@ bool swift_ASTGen_storeFGCFileViews(
                                  const uint8_t *_Nullable data, size_t size,
                                  const uint64_t *_Nullable refs,
                                  size_t numRefs, uint64_t *_Nonnull handle),
-    uint64_t *_Nonnull views);
+    const uint8_t *_Nullable previousState,
+    const BridgedStringRef *_Nullable previousBuffers,
+    const BridgedStringRef *_Nullable previousDependencies,
+    const BridgedStringRef *_Nullable removedPaths,
+    const BridgedStringRef *_Nullable removedBuffers, size_t removedCount,
+    bool verify, uint64_t *_Nonnull views, uint8_t *_Nonnull planned,
+    uint64_t *_Nonnull dependencies);
 
 /// Check whether the given source file round-trips correctly. Returns 0 if
 /// round-trip succeeded, non-zero otherwise.

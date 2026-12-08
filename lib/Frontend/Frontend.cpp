@@ -20,6 +20,7 @@
 #include "swift/AST/AvailabilityDomain.h"
 #include "swift/AST/AvailabilityScope.h"
 #include "swift/AST/HermeticLookupList.h"
+#include "swift/Basic/Defer.h"
 #include "swift/AST/DiagnosticsFrontend.h"
 #include "swift/AST/DiagnosticsSema.h"
 #include "swift/AST/Module.h"
@@ -2086,6 +2087,15 @@ CompilerInstance::getSourceFileParsingOptions(bool forPrimary) const {
 
 bool CompilerInstance::loadFGCModuleRootFiles() {
   const auto &CASOpts = Invocation.getCASOptions();
+  auto Started = std::chrono::steady_clock::now();
+  SWIFT_DEFER {
+    if (getenv("FGC_PLANNER_TIMING"))
+      llvm::errs() << llvm::format(
+          "fgc compile: module root and view loaded in %.1f ms\n",
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - Started)
+              .count());
+  };
   auto reportError = [&](const Twine &what, llvm::Error E) -> bool {
     std::string message = what.str();
     Diagnostics.diagnose(SourceLoc(), diag::error_cas, message,
