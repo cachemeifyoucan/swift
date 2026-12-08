@@ -690,6 +690,22 @@ llvm::Expected<ObjectRef> swift::storeFGCModuleRoot(
       previous = loadPlan();
     }
   }
+  // When a third of the files or more changed (a cache from long ago, in a
+  // module of some size), the changes reach about every view: plan them all,
+  // without comparing.
+  if (previous) {
+    llvm::StringMap<ObjectRef> previousTrees;
+    for (auto &file : previous->Files)
+      previousTrees.try_emplace(file.Path, file.Tree);
+    size_t changed = 0;
+    for (size_t i = 0, e = files.size(); i != e; ++i) {
+      auto found = previousTrees.find(files[i].first);
+      if (found == previousTrees.end() || found->second != *stored[i].Tree)
+        ++changed;
+    }
+    if (changed >= 8 && 3 * changed >= files.size())
+      previous.reset();
+  }
 
   std::vector<BridgedStringRef> paths, buffers;
   for (auto &file : files) {
