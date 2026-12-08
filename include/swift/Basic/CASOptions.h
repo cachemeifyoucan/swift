@@ -79,6 +79,15 @@ public:
   std::string FGCSliceRoot;
   std::string FGCSliceDirectory = "/fgc-slice";
 
+  /// The ID of a module root (for fine-grained caching): the module's source
+  /// files as SwiftSyntaxCAS trees and interface trees, which the compile
+  /// reads them from (a primary file's tree, every other file's interface).
+  std::string FGCModuleRoot;
+
+  /// Whether a dependency scan stores the main module's files as trees and
+  /// gives its compiles a module root (-fgc-module-root).
+  bool ScanFGCModuleRoot = false;
+
   /// Path prefixes that the dependency scanner substituted into this
   /// invocation, i.e. the `<prefix>` arguments of `-cache-replay-prefix-map`.
   /// Paths under these prefixes are not the original paths on disk.
@@ -93,7 +102,7 @@ public:
     return (EnableCaching || CASFSInputOverlay) &&
            (!ClangIncludeTree.empty() || !ClangIncludeTreeFileList.empty() ||
             !InputFileKey.empty() || !BridgingHeaderPCHCacheKey.empty() ||
-            !FGCSliceRoot.empty());
+            !FGCSliceRoot.empty() || !FGCModuleRoot.empty());
   }
 
   /// Return a hash code of any components from these options that should

@@ -929,6 +929,11 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
     SourceMgr.setFileSystem(std::move(OverlayVFS));
   }
 
+  // The module's files, from a module root: a primary file is its tree,
+  // every other file its interface.
+  if (!CASOpts.FGCModuleRoot.empty() && loadFGCModuleRootFiles())
+    return true;
+
   // The files redirected by the overlays are read from the base file system,
   // even when the CAS file system is used.
   auto ExpectedOverlay =
@@ -2074,6 +2079,104 @@ CompilerInstance::getSourceFileParsingOptions(bool forPrimary) const {
     opts -= ParsingFlags::ValidateNewParserDiagnostics;
   }
   return opts;
+}
+
+bool CompilerInstance::loadFGCModuleRootFiles() {
+  const auto &CASOpts = Invocation.getCASOptions();
+  auto reportError = [&](const Twine &what, llvm::Error E) -> bool {
+    std::string message = what.str();
+    Diagnostics.diagnose(SourceLoc(), diag::error_cas, message,
+                         toString(std::move(E)));
+    return true;
+  };
+  if (!Invocation.getLangOptions().hasFeature(Feature::ParserASTGen)) {
+    Diagnostics.diagnose(SourceLoc(), diag::error_fgc_slice_tree_needs_astgen,
+                         "-fgc-module-root");
+    return true;
+  }
+  auto ID = CAS->parseID(CASOpts.FGCModuleRoot);
+  if (!ID)
+    return reportError("loading the module root", ID.takeError());
+  auto Ref = CAS->getReference(*ID);
+  if (!Ref)
+    return reportError("loading the module root",
+                       llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                               "it isn't in the CAS"));
+  auto Files = loadFGCModuleRoot(*CAS, *Ref);
+  if (!Files)
+    return reportError("loading the module root", Files.takeError());
+
+  const auto &Inputs = Invocation.getFrontendOptions().InputsAndOutputs;
+  llvm::StringMap<size_t> Index;
+  for (size_t i = 0, e = Files->size(); i != e; ++i)
+    Index[(*Files)[i].Path] = i;
+  llvm::StringSet<> Primaries;
+  for (const auto &Input : Inputs.getAllInputs()) {
+    if (!Index.count(Input.getFileName())) {
+      Diagnostics.diagnose(SourceLoc(), diag::error_fgc_module_root_input,
+                           Input.getFileName());
+      return true;
+    }
+    if (Input.isPrimary())
+      Primaries.insert(Input.getFileName());
+  }
+  // With no primary, emitting the module reads every interface; compiling
+  // it whole reads every tree.
+  auto Action = Invocation.getFrontendOptions().RequestedAction;
+  bool InterfacesOnly =
+      Primaries.empty() && (Action == FrontendOptions::ActionType::EmitModuleOnly ||
+                            Action == FrontendOptions::ActionType::Typecheck);
+
+  llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> RootFS =
+      new llvm::vfs::InMemoryFileSystem();
+  for (auto &File : *Files) {
+    bool AsInterface =
+        Primaries.empty() ? InterfacesOnly : !Primaries.contains(File.Path);
+    std::string Text;
+    auto Loaded = loadSyntaxTree(*CAS, AsInterface ? File.Interface : File.Tree,
+                                 Text);
+    if (!Loaded)
+      return reportError("loading the syntax tree of " + File.Path,
+                         Loaded.takeError());
+    RootFS->addFile(File.Path, 0,
+                    llvm::MemoryBuffer::getMemBufferCopy(Text, File.Path));
+    FGCSliceTrees.try_emplace(
+        File.Path, LoadedSliceTree{std::move(*Loaded), {},
+                                   AsInterface && File.HasInterface});
+  }
+
+  // The view each input's compile reads, which its outputs' keys cover.
+  std::vector<std::optional<llvm::cas::ObjectRef>> Views;
+  std::optional<llvm::cas::ObjectRef> ModuleView;
+  if (Primaries.empty()) {
+    if (InterfacesOnly) {
+      auto View = storeFGCModuleView(*CAS, *Files, std::nullopt);
+      if (!View)
+        return reportError("storing the module's view", View.takeError());
+      ModuleView = *View;
+    } else {
+      ModuleView = *Ref;
+    }
+  }
+  for (const auto &Input : Inputs.getAllInputs()) {
+    if (ModuleView) {
+      Views.push_back(ModuleView);
+    } else if (Input.isPrimary()) {
+      auto View = storeFGCModuleView(*CAS, *Files, Index[Input.getFileName()]);
+      if (!View)
+        return reportError("storing the module's view", View.takeError());
+      Views.push_back(*View);
+    } else {
+      Views.push_back(std::nullopt);
+    }
+  }
+  setCompileJobInputRoots(std::move(Views));
+
+  llvm::IntrusiveRefCntPtr<llvm::vfs::OverlayFileSystem> OverlayVFS =
+      new llvm::vfs::OverlayFileSystem(SourceMgr.getFileSystem());
+  OverlayVFS->pushOverlay(std::move(RootFS));
+  SourceMgr.setFileSystem(std::move(OverlayVFS));
+  return false;
 }
 
 SourceFile *CompilerInstance::createSourceFileForMainModule(

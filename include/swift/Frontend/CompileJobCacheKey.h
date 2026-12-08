@@ -25,6 +25,8 @@
 #include "llvm/CAS/ObjectStore.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/raw_ostream.h"
+#include <optional>
+#include <vector>
 
 namespace llvm::vfs {
 class FileSystem;
@@ -67,6 +69,13 @@ llvm::Expected<llvm::cas::ObjectRef>
 createCompileJobCacheKeyForOutput(llvm::cas::ObjectStore &CAS,
                                   llvm::cas::ObjectRef BaseKey,
                                   unsigned InputIndex);
+
+/// For fine-grained caching (-fgc-module-root): the view of the module that
+/// the compile of each input (by index) reads, which the keys of the input's
+/// outputs cover in place of the module root. Set by the frontend once it
+/// has read the module root.
+void setCompileJobInputRoots(
+    std::vector<std::optional<llvm::cas::ObjectRef>> Roots);
 
 /// Print the CompileJobKey for debugging purpose.
 llvm::Error printCompileJobCacheKey(llvm::cas::ObjectStore &CAS,

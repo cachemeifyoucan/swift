@@ -113,6 +113,34 @@ struct LoadedSliceTree {
   bool IsInterface = false;
 };
 
+/// A file of a module root (for -fgc-module-root): its path, its syntax
+/// tree, and its interface tree (its declarations without the bodies other
+/// files' compiles don't need), or the tree itself if it has none.
+struct FGCModuleFile {
+  std::string Path;
+  llvm::cas::ObjectRef Tree;
+  llvm::cas::ObjectRef Interface;
+  bool HasInterface;
+};
+
+/// Stores the files' trees and interface trees, from their contents, and
+/// the module root that names them: `fgc.module.v1`, then for each file
+/// `file <path>` and `tree` (one reference) or `tree interface` (two).
+llvm::Expected<llvm::cas::ObjectRef>
+storeFGCModuleRoot(llvm::cas::ObjectStore &CAS,
+                   ArrayRef<std::pair<std::string, std::string>> files);
+
+/// The files of the module root \p root.
+llvm::Expected<std::vector<FGCModuleFile>>
+loadFGCModuleRoot(llvm::cas::ObjectStore &CAS, llvm::cas::ObjectRef root);
+
+/// The view of a module root a compile reads: the tree of \p primary and the
+/// interfaces of the other files, or with no primary, every interface.
+llvm::Expected<llvm::cas::ObjectRef>
+storeFGCModuleView(llvm::cas::ObjectStore &CAS,
+                   ArrayRef<FGCModuleFile> files,
+                   std::optional<size_t> primary);
+
 /// Loads the syntax tree whose root object is \p tree, and its text into
 /// \p text.
 llvm::Expected<LoadedSyntaxTree> loadSyntaxTree(llvm::cas::ObjectStore &CAS,

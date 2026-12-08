@@ -929,6 +929,16 @@ static bool ParseCASArgs(CASOptions &Opts, ArgList &Args,
     Opts.HasImmutableFileSystem = true;
   }
 
+  // A module root's files are read from the CAS, by a cached compile.
+  if (const Arg *A = Args.getLastArg(OPT_fgc_module_root)) {
+    if (!Opts.EnableCaching) {
+      Diags.diagnose(SourceLoc(), diag::error_fgc_module_root_needs_caching);
+      return true;
+    }
+    Opts.FGCModuleRoot = A->getValue();
+  }
+  Opts.ScanFGCModuleRoot = Args.hasArg(OPT_scan_dependencies_fgc_module_root);
+
   for (const auto &Mapping : FrontendOpts.CacheReplayPrefixMap)
     Opts.ScannerMappedPrefixes.push_back(Mapping.first);
 

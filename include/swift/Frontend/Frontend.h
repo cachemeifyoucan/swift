@@ -934,6 +934,11 @@ public:
 
 private:
   /// Creates a new source file for the main module.
+  /// Reads the module's files from a module root (-fgc-module-root): a
+  /// primary file's tree, every other file's interface. Returns true on
+  /// error.
+  bool loadFGCModuleRootFiles();
+
   SourceFile *createSourceFileForMainModule(ModuleDecl *mod,
                                             SourceFileKind FileKind,
                                             unsigned BufferID,

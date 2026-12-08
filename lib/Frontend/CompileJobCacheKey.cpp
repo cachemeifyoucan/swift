@@ -226,6 +226,12 @@ llvm::Expected<llvm::cas::ObjectRef> swift::createCompileJobBaseCacheKey(
     if (Opt.hasFlag(options::CacheInvariant))
       continue;
 
+    // A module root covers all the module's files; each output's key covers
+    // instead the view of the module its input's compile reads (see
+    // setCompileJobInputRoots).
+    if (Opt.matches(options::OPT_fgc_module_root))
+      continue;
+
     if (Opt.matches(options::OPT_Xcc)) {
       appendEntry(ClangArgs, EntryKind::Argument, Arg->getAsString(ParsedArgs));
       continue;
@@ -330,6 +336,14 @@ llvm::Expected<llvm::cas::ObjectRef> swift::createCompileJobBaseCacheKey(
   return CAS.storeFromString(Refs, JobArgs);
 }
 
+/// The view of the module each input's compile reads, with -fgc-module-root.
+static std::vector<std::optional<llvm::cas::ObjectRef>> CompileJobInputRoots;
+
+void swift::setCompileJobInputRoots(
+    std::vector<std::optional<llvm::cas::ObjectRef>> Roots) {
+  CompileJobInputRoots = std::move(Roots);
+}
+
 llvm::Expected<llvm::cas::ObjectRef>
 swift::createCompileJobCacheKeyForOutput(llvm::cas::ObjectStore &CAS,
                                          llvm::cas::ObjectRef BaseKey,
@@ -341,6 +355,12 @@ swift::createCompileJobCacheKeyForOutput(llvm::cas::ObjectStore &CAS,
   // Encode the unsigned value as little endian in the field.
   llvm::support::endian::write<uint32_t>(OS, InputIndex,
                                          llvm::endianness::little);
+
+  // With a module root, the view of the module the input's compile reads.
+  if (InputIndex < CompileJobInputRoots.size() &&
+      CompileJobInputRoots[InputIndex])
+    return CAS.storeFromString({BaseKey, *CompileJobInputRoots[InputIndex]},
+                               OS.str());
 
   return CAS.storeFromString({BaseKey}, OS.str());
 }

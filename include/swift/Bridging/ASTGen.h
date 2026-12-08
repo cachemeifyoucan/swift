@@ -91,6 +91,20 @@ void *_Nullable swift_ASTGen_exportSyntaxTree(void *_Nonnull tree,
 /// Destroys a tree from swift_ASTGen_loadSyntaxTree.
 void swift_ASTGen_destroySyntaxTree(void *_Nonnull tree);
 
+/// Parses `buffer`, and stores its syntax tree and its interface tree (its
+/// declarations without the bodies other files' compiles don't need) as
+/// SwiftSyntaxCAS does. `storeObject` stores an object (its data, and the
+/// handles of its references), and gives its handle. Returns false if the
+/// file has no interface (it has top-level code) or storing failed; else
+/// the handles of the two trees' roots.
+bool swift_ASTGen_storeSyntaxTrees(
+    BridgedStringRef buffer, void *_Nonnull objects,
+    bool (*_Nonnull storeObject)(void *_Nonnull objects,
+                                 const uint8_t *_Nullable data, size_t size,
+                                 const uint64_t *_Nullable refs,
+                                 size_t numRefs, uint64_t *_Nonnull handle),
+    uint64_t *_Nonnull tree, uint64_t *_Nonnull interface);
+
 /// Check whether the given source file round-trips correctly. Returns 0 if
 /// round-trip succeeded, non-zero otherwise.
 int swift_ASTGen_roundTripCheck(void *_Nonnull sourceFile);

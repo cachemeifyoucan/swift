@@ -33,6 +33,7 @@
 #include "swift/DependencyScan/StringUtils.h"
 #include "swift/Frontend/CachingUtils.h"
 #include "swift/Frontend/CompileJobCacheKey.h"
+#include "swift/Frontend/SyntaxCASSlice.h"
 #include "swift/Frontend/CompileJobCacheResult.h"
 #include "swift/Frontend/Frontend.h"
 #include "swift/Frontend/FrontendOptions.h"
@@ -489,6 +490,35 @@ private:
     }
   }
 
+  /// Stores the source files as syntax trees and interface trees in the CAS,
+  /// and gives the module's compiles their module root (-fgc-module-root).
+  bool addFGCModuleRoot(ArrayRef<std::string> sourceFiles) {
+    auto FS = instance.getSourceMgr().getFileSystem();
+    std::vector<std::pair<std::string, std::string>> files;
+    for (const auto &file : sourceFiles) {
+      auto buffer = FS->getBufferForFile(file);
+      if (!buffer) {
+        instance.getDiags().diagnose(SourceLoc(), diag::error_open_input_file,
+                                     file, buffer.getError().message());
+        return true;
+      }
+      files.emplace_back(scanner.remapPath(file),
+                         (*buffer)->getBuffer().str());
+    }
+    auto root = storeFGCModuleRoot(scanner.getCAS(), files);
+    if (!root) {
+      instance.getDiags().diagnose(SourceLoc(), diag::error_cas,
+                                   "storing the module root",
+                                   toString(root.takeError()));
+      return true;
+    }
+    commandline.push_back("-fgc-module-root");
+    commandline.push_back(scanner.getCAS().getID(*root).toString());
+    commandline.push_back("-enable-experimental-feature");
+    commandline.push_back("ParserASTGen");
+    return false;
+  }
+
   bool collectCASDependencies(ModuleDependencyInfo &dependencyInfoCopy) {
     if (!instance.getInvocation().getCASOptions().EnableCaching)
       return false;
@@ -496,9 +526,17 @@ private:
     // Collect CAS info from current resolving module.
     if (auto *sourceDep = resolvingDepInfo.getAsSwiftSourceModule()) {
       tracker->startTracking();
-      llvm::for_each(sourceDep->sourceFiles, [this](const std::string &file) {
-        tracker->trackFile(file);
-      });
+      // Fine-grained caching: the source files are read from a module root,
+      // not the CAS file system, so that no compile's key covers them all.
+      if (instance.getInvocation().getCASOptions().ScanFGCModuleRoot) {
+        if (addFGCModuleRoot(sourceDep->sourceFiles))
+          return true;
+      } else {
+        llvm::for_each(sourceDep->sourceFiles,
+                       [this](const std::string &file) {
+                         tracker->trackFile(file);
+                       });
+      }
       llvm::for_each(
           sourceDep->auxiliaryFiles,
           [this](const std::string &file) { tracker->trackFile(file); });

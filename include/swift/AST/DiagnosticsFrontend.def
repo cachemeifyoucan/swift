@@ -566,6 +566,10 @@ GROUPED_ERROR(error_fgc_slice_input_not_in_slice, CompilationCaching, none,
               "input '%0' isn't a file of the slice", (StringRef))
 GROUPED_ERROR(error_fgc_slice_file_not_input, CompilationCaching, none,
               "the slice's file '%0' isn't an input", (StringRef))
+GROUPED_ERROR(error_fgc_module_root_needs_caching, CompilationCaching, none,
+              "-fgc-module-root needs -cache-compile-job", ())
+GROUPED_ERROR(error_fgc_module_root_input, CompilationCaching, none,
+              "input '%0' isn't a file of the module root", (StringRef))
 GROUPED_ERROR(error_fgc_slice_tree_needs_astgen, CompilationCaching, none,
               "the slice's file '%0' is a syntax tree, which needs "
               "'-enable-experimental-feature ParserASTGen'", (StringRef))

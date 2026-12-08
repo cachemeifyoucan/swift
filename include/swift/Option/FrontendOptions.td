@@ -1717,10 +1717,22 @@ def fgc_slice_root: Separate<["-"], "fgc-slice-root">,
            "inputs are its files, in -fgc-slice-directory, and the compile "
            "sees nothing else but the CAS (exclusions.txt there names what "
            "the slice left out)">;
+def fgc_module_root: Separate<["-"], "fgc-module-root">,
+  MetaVarName<"<cas-id>">,
+  HelpText<"Read the module's source files from the module root <cas-id> "
+           "(from a dependency scan with -scan-dependencies-fgc-module-root): "
+           "a primary file is its syntax tree, every other file its interface "
+           "(its declarations without the bodies other files don't need). A "
+           "primary's cache key covers only those, not the module root">;
 def fgc_slice_directory: Separate<["-"], "fgc-slice-directory">,
   MetaVarName<"<path>">,
   HelpText<"The directory the files of -fgc-slice-root appear in (default: "
            "/fgc-slice)">;
+
+def scan_dependencies_fgc_module_root: Flag<["-"], "scan-dependencies-fgc-module-root">,
+  HelpText<"With caching, store the main module's source files as syntax trees "
+           "and interface trees in the CAS, and give its compiles the module "
+           "root (-fgc-module-root) in place of the files">;
 
 def cas_fs_input_overlay: Flag<["-"], "cas-fs-input-overlay">,
   HelpText<"Read the input files from disk and overlay them on the CAS file "
