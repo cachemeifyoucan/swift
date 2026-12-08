@@ -15,6 +15,7 @@
 #include "swift/AST/Decl.h"
 #include "swift/AST/DiagnosticsSema.h"
 #include "swift/AST/SourceFile.h"
+#include "swift/AST/TypeRepr.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/CommandLine.h"
 #include "swift/Basic/SourceManager.h"
@@ -29,15 +30,26 @@ static llvm::cl::opt<std::string> HermeticLookupExclusions(
     llvm::cl::desc("A file listing the declarations a hermetic compilation's "
                    "sources leave out, by name: lines 'topLevel <name>' and "
                    "'member <qualified type> <name>'. Lookups of them are "
-                   "errors."));
+                   "errors. Or, if its first line is 'coverage', the "
+                   "lookups its sources are complete for: lines 'top <name>', "
+                   "'members <name>' (in every type) and 'member <qualified "
+                   "type> <name>'. Lookups of anything else are errors."));
 
 namespace {
 
 /// The names whose declarations the slice left out, read once per process.
+///
+/// Or, with \c coverage, the names whose declarations it has all of: then
+/// a lookup of any other name in the module is an error. Unlike the names
+/// left out, which depend on the whole module, these depend only on what the
+/// slice has.
 struct Exclusions {
+  bool coverage = false;
   llvm::StringSet<> topLevel;
   /// "<qualified type>\t<name>".
   llvm::StringSet<> members;
+  /// With \c coverage: the names whose members it has, in every type.
+  llvm::StringSet<> anyMembers;
 
   std::mutex mutex;
   /// What was diagnosed, to diagnose each name once.
@@ -58,6 +70,21 @@ struct Exclusions {
       auto *result = new Exclusions();
       SmallVector<StringRef, 0> lines;
       (*buffer)->getBuffer().split(lines, '\n', -1, /*KeepEmpty=*/false);
+      if (!lines.empty() && lines.front() == "coverage") {
+        result->coverage = true;
+        for (StringRef line : llvm::ArrayRef<StringRef>(lines).drop_front()) {
+          auto [kind, rest] = line.split(' ');
+          if (kind == "top") {
+            result->topLevel.insert(rest);
+          } else if (kind == "members") {
+            result->anyMembers.insert(rest);
+          } else if (kind == "member") {
+            auto [type, name] = rest.split(' ');
+            result->members.insert((type + "\t" + name).str());
+          }
+        }
+        return result;
+      }
       for (StringRef line : lines) {
         auto [kind, rest] = line.split(' ');
         if (kind == "topLevel") {
@@ -72,6 +99,13 @@ struct Exclusions {
     return exclusions;
   }
 
+  /// With \c coverage: whether the slice has every member of \p type
+  /// named \p name.
+  bool coversMember(StringRef type, StringRef name) const {
+    return anyMembers.contains(name) ||
+           members.contains((type + "\t" + name).str());
+  }
+
   /// Whether \p key wasn't diagnosed yet, recording it.
   bool shouldDiagnose(StringRef key) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -80,16 +114,38 @@ struct Exclusions {
 };
 
 /// The name of \p nominal qualified by the types it is nested in, as the
-/// planner names types.
+/// planner names types: a type in an extension is qualified by the extended
+/// type's name.
+///
+/// An extension may not be bound yet (a lookup while binding extensions):
+/// then the extended type is named as it's spelled, as the planner names it
+/// too.
 std::string qualifiedName(const NominalTypeDecl *nominal) {
   std::string name = nominal->getName().str().str();
-  for (auto *DC = nominal->getDeclContext(); DC; DC = DC->getParent()) {
-    auto *parent = DC->getSelfNominalTypeDecl();
-    if (!parent || DC->isLocalContext())
-      break;
-    name = parent->getName().str().str() + "." + name;
+  auto *DC = nominal->getDeclContext();
+  if (DC->isLocalContext())
+    return name;
+  if (auto *parent = dyn_cast<NominalTypeDecl>(DC))
+    return qualifiedName(parent) + "." + name;
+  if (auto *ext = dyn_cast<ExtensionDecl>(DC)) {
+    if (ext->hasBeenBound()) {
+      if (auto *extended = ext->getExtendedNominal())
+        return qualifiedName(extended) + "." + name;
+    } else if (auto *repr = ext->getExtendedTypeRepr()) {
+      std::string spelled;
+      llvm::raw_string_ostream os(spelled);
+      repr->print(os);
+      return spelled + "." + name;
+    }
   }
   return name;
+}
+
+/// Whether \p name can't name a declaration of the module: a keyword, or
+/// a name the compiler makes up (`$0`, a property wrapper's projection).
+bool isNeverDeclared(StringRef name) {
+  return name == "self" || name == "Self" || name == "super" ||
+         name.starts_with("$");
 }
 
 /// Whether \p nominal is declared in the sources being compiled.
@@ -108,6 +164,14 @@ void hermetic::checkUnqualifiedLookup(DeclBaseName name, const DeclContext *DC,
     return;
   StringRef text = name.userFacingName();
   auto &diags = DC->getASTContext().Diags;
+  // With coverage, the module's top-level declarations: the enclosing types'
+  // members are looked up directly (checkMemberLookup), if at all.
+  if (exclusions->coverage) {
+    if (!isNeverDeclared(text) && !exclusions->topLevel.contains(text) &&
+        exclusions->shouldDiagnose(("topLevel\t" + text).str()))
+      diags.diagnose(loc, diag::hermetic_lookup_excluded, text, false, "");
+    return;
+  }
   if (exclusions->topLevel.contains(text) &&
       exclusions->shouldDiagnose(("topLevel\t" + text).str()))
     diags.diagnose(loc, diag::hermetic_lookup_excluded, text, false, "");
@@ -132,7 +196,11 @@ void hermetic::checkMemberLookup(DeclBaseName name,
   StringRef text = name.userFacingName();
   std::string type = qualifiedName(nominal);
   std::string key = type + "\t" + text.str();
-  if (exclusions->members.contains(key) && exclusions->shouldDiagnose(key))
+  bool excluded = exclusions->coverage
+                      ? !isNeverDeclared(text) &&
+                            !exclusions->coversMember(type, text)
+                      : exclusions->members.contains(key);
+  if (excluded && exclusions->shouldDiagnose(key))
     nominal->getASTContext().Diags.diagnose(
         SourceLoc(), diag::hermetic_lookup_excluded, text, true, type);
 }
