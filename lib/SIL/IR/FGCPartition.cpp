@@ -39,9 +39,15 @@ static llvm::cl::opt<std::string> ExcludeUnitsPath(
 /// The units a slice's root asks this compile to emit.
 static std::optional<llvm::StringSet<>> RootUnits;
 
+/// Whether a slice's root asks for the type-level output only.
+static bool TypeLevelOnly = false;
+
 bool fgc::isPartitionMode() {
-  return RootUnits || !EmitUnitsPath.empty() || !ExcludeUnitsPath.empty();
+  return RootUnits || TypeLevelOnly || !EmitUnitsPath.empty() ||
+         !ExcludeUnitsPath.empty();
 }
+
+void fgc::setTypeLevelOnly() { TypeLevelOnly = true; }
 
 void fgc::setUnitsToEmit(std::vector<std::string> units) {
   RootUnits.emplace();
@@ -130,6 +136,8 @@ bool fgc::isBodyVisible(const SILFunction &callee, const SILFunction &caller) {
 }
 
 bool fgc::isExcludedUnit(ASTContext &ctx, const AbstractFunctionDecl *AFD) {
+  if (TypeLevelOnly)
+    return isUnit(AFD);
   auto *excluded = unitsToExclude(ctx);
   return excluded && isUnit(AFD) && excluded->contains(unitName(AFD));
 }

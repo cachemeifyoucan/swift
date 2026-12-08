@@ -51,6 +51,10 @@ bool isPartitionMode();
 /// slice's root asks.
 void setUnitsToEmit(std::vector<std::string> units);
 
+/// Makes this compile the module's type-level output: every unit left out,
+/// as a slice's root asks (`type-level`).
+void setTypeLevelOnly();
+
 /// The units this compile emits, by name, if it is a partition's.
 const llvm::StringSet<> *unitsToEmit(ASTContext &ctx);
 

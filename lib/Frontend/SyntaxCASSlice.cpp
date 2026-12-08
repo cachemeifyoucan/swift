@@ -277,6 +277,10 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
       slice.Units.push_back(next.str());
       continue;
     }
+    if (next == "type-level" && version == "fgc.slice.v3") {
+      slice.TypeLevel = true;
+      continue;
+    }
     if (!next.consume_front("file "))
       return error("expected a file, found '" + next + "'");
     SyntaxCASSliceFile file{next.str(), "", std::nullopt};

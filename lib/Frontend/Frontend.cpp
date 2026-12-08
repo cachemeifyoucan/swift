@@ -918,6 +918,8 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
     // them, from whichever files they're in.
     if (!Slice->Units.empty())
       fgc::setUnitsToEmit(std::move(Slice->Units));
+    else if (Slice->TypeLevel)
+      fgc::setTypeLevelOnly();
     SmallString<128> Exclusions(CASOpts.FGCSliceDirectory);
     llvm::sys::path::append(Exclusions, "exclusions.txt");
     SliceFS->addFile(Exclusions, 0,

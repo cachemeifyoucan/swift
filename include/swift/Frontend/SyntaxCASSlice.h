@@ -61,6 +61,9 @@ struct SyntaxCASSlice {
   /// name: a partition (see swift/SIL/FGCPartition.h). Empty for a compile
   /// of primary files.
   std::vector<std::string> Units;
+  /// Whether the compile is the module's type-level output (v3's
+  /// `type-level`): every unit left out.
+  bool TypeLevel = false;
 };
 
 /// Loads the slice whose root object is \p root.
