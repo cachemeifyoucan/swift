@@ -304,6 +304,10 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
           }
           next = line();
         }
+        if (next == "interface") {
+          file.IsInterface = true;
+          next = line();
+        }
         if (next != "end")
           return error("a tree that isn't its file's only segment");
         break;

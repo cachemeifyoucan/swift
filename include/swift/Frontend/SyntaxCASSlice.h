@@ -47,6 +47,9 @@ struct SyntaxCASSliceFile {
   /// A tree file's line table: from each byte offset of its text on, lines
   /// count from the line paired with it (the original file's lines).
   std::vector<std::pair<unsigned, unsigned>> Lines;
+  /// Whether the tree's declarations without bodies are interfaces, which
+  /// the compile doesn't define: the file is a SourceInterface file.
+  bool IsInterface = false;
 };
 
 /// A slice's files, and the names it leaves out (for the hermetic lookup
@@ -69,7 +72,9 @@ struct SyntaxCASSlice {
 /// the module's own trees, which the slice shares). In v3, a file can instead
 /// be one segment, `tree`: the root's next reference is the file's syntax
 /// tree, which ASTGen builds the file from, without parsing it; optionally
-/// followed by `lines`, then pairs `<offset> <line>`, the file's line table.
+/// followed by `lines`, then pairs `<offset> <line>`, the file's line table,
+/// and by `interface`: its declarations without bodies are interfaces (the
+/// slice leaves the bodies out), as in a `-parse-as-interface` compile.
 /// After the files, v3 can name the units to emit, `unit <name>` each. The
 /// last reference's data is the exclusions.
 llvm::Expected<SyntaxCASSlice> loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS,
@@ -105,6 +110,7 @@ public:
 struct LoadedSliceTree {
   LoadedSyntaxTree Tree;
   std::vector<std::pair<unsigned, unsigned>> Lines;
+  bool IsInterface = false;
 };
 
 /// Loads the syntax tree whose root object is \p tree, and its text into

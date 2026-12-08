@@ -886,7 +886,8 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
           return true;
         }
         FGCSliceTrees.try_emplace(
-            Path, LoadedSliceTree{std::move(*Loaded), std::move(File.Lines)});
+            Path, LoadedSliceTree{std::move(*Loaded), std::move(File.Lines),
+                                  File.IsInterface});
       }
       SliceFS->addFile(Path, 0,
                        llvm::MemoryBuffer::getMemBufferCopy(File.Text, Path));
@@ -2081,12 +2082,18 @@ SourceFile *CompilerInstance::createSourceFileForMainModule(
   auto isPrimary = isPrimaryInput(bufferID);
   auto opts = getSourceFileParsingOptions(isPrimary);
 
+  // A file of a slice that is a syntax tree whose declarations without
+  // bodies are interfaces (the slice left their bodies out).
+  auto tree = FGCSliceTrees.find(SourceMgr.getIdentifierForBuffer(bufferID));
+  if (tree != FGCSliceTrees.end() && tree->second.IsInterface &&
+      fileKind == SourceFileKind::Library)
+    fileKind = SourceFileKind::SourceInterface;
+
   auto *inputFile = new (*Context)
       SourceFile(*mod, fileKind, bufferID, opts, isPrimary);
 
   // A file of a slice that is a syntax tree: ASTGen builds it from the tree,
   // without parsing it.
-  auto tree = FGCSliceTrees.find(SourceMgr.getIdentifierForBuffer(bufferID));
   if (tree != FGCSliceTrees.end()) {
     // Its lines are the slice's: from each offset of the line table on,
     // lines count from the table's line, in a virtual file region of the
