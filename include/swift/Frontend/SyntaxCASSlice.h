@@ -70,14 +70,17 @@ llvm::Expected<SyntaxCASSlice> loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS,
 /// the file instead of parsing it.
 class LoadedSyntaxTree {
   void *Tree = nullptr;
-  /// The number of objects loaded, with the schema.
+  /// The number of objects loaded, with the schema, and how long loading
+  /// took, in seconds.
   size_t NumObjects = 0;
+  double LoadTime = 0;
 
 public:
-  LoadedSyntaxTree(void *Tree, size_t NumObjects)
-      : Tree(Tree), NumObjects(NumObjects) {}
+  LoadedSyntaxTree(void *Tree, size_t NumObjects, double LoadTime)
+      : Tree(Tree), NumObjects(NumObjects), LoadTime(LoadTime) {}
   LoadedSyntaxTree(LoadedSyntaxTree &&other)
-      : Tree(other.Tree), NumObjects(other.NumObjects) {
+      : Tree(other.Tree), NumObjects(other.NumObjects),
+        LoadTime(other.LoadTime) {
     other.Tree = nullptr;
   }
   LoadedSyntaxTree(const LoadedSyntaxTree &) = delete;

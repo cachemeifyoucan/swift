@@ -27,7 +27,7 @@
 // RUN:   -enable-experimental-feature ParserASTGen -fgc-slice-root @%t/root.casid -cache-compile-job \
 // RUN:   -cas-path %t/cas -o %t/a.sil -Xllvm -debug-only=fgc-slice 2>&1 | %FileCheck %s --check-prefix=BUILT
 // RUN: %FileCheck %s < %t/a.sil
-// BUILT: fgc-slice: built '/fgc-slice/a.swift' from its syntax tree, 4 objects
+// BUILT: fgc-slice: built '/fgc-slice/a.swift' from its syntax tree, 4 objects, {{.*}} ms to load
 // BUILT: /fgc-slice/a.swift:2:7: warning: initialization of immutable value 'unused' was never used
 // CHECK: sil [ossa] @$s1M8fromTreeyyF : $@convention(thin) () -> ()
 

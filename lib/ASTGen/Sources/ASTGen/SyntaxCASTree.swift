@@ -70,6 +70,11 @@ private final class LoadedSyntaxTree {
 
 /// Loads a source file's syntax tree, stored in the CAS by SwiftSyntaxCAS,
 /// and gives its text. The tree's policy is read from its root's schema.
+///
+/// The objects are trusted to be what SwiftSyntaxCAS stored: their encoding
+/// isn't checked to be canonical, which only IDs need (the compile is keyed
+/// by its root's ID either way). Decoding is still safe: bounds, kinds and
+/// the schema are checked.
 @_cdecl("swift_ASTGen_loadSyntaxTree")
 public func loadSyntaxTree(
   objects: UnsafeMutableRawPointer,
@@ -84,7 +89,7 @@ public func loadSyntaxTree(
   let source = CompilerSyntaxObjects(context: objects, loadObject: loadObject)
   let tree: SourceFileSyntax
   do throws(CompilerSyntaxObjects.Failure) {
-    let loader = try SyntaxTreeLoader(source: source, policyOf: root)
+    let loader = try SyntaxTreeLoader(source: source, policyOf: root, validates: false)
     guard let file = try loader.load(root).as(SourceFileSyntax.self) else {
       error.pointee = allocateBridgedString("the tree isn't a source file")
       return nil

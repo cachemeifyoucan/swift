@@ -17,7 +17,9 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/FormatVariadic.h"
+#include <chrono>
 
 #define DEBUG_TYPE "fgc-slice"
 
@@ -363,6 +365,7 @@ llvm::Expected<LoadedSyntaxTree>
 swift::loadSyntaxTree(llvm::cas::ObjectStore &CAS, ObjectRef tree,
                       std::string &text) {
 #if SWIFT_BUILD_SWIFT_SYNTAX
+  auto start = std::chrono::steady_clock::now();
   SyntaxCASObjects objects(CAS);
   uint64_t root = objects.handle(tree);
   BridgedStringRef bridgedText, error;
@@ -377,7 +380,8 @@ swift::loadSyntaxTree(llvm::cas::ObjectStore &CAS, ObjectRef tree,
   }
   text = bridgedText.unbridged().str();
   swift_ASTGen_freeBridgedString(bridgedText);
-  return LoadedSyntaxTree(loaded, objects.Refs.size());
+  std::chrono::duration<double> time = std::chrono::steady_clock::now() - start;
+  return LoadedSyntaxTree(loaded, objects.Refs.size(), time.count());
 #else
   return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                  "the compiler is built without swift-syntax");
@@ -398,7 +402,8 @@ void *LoadedSyntaxTree::exportFor(const SourceFile &SF) const {
       SF.getFilename());
   LLVM_DEBUG(if (exported) llvm::dbgs()
              << "fgc-slice: built '" << SF.getFilename()
-             << "' from its syntax tree, " << NumObjects << " objects\n");
+             << "' from its syntax tree, " << NumObjects << " objects, "
+             << llvm::format("%.2f", LoadTime * 1000) << " ms to load\n");
   return exported;
 #else
   return nullptr;
