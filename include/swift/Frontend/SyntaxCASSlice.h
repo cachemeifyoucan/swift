@@ -25,33 +25,53 @@
 #include "swift/Basic/LLVM.h"
 #include "llvm/CAS/ObjectStore.h"
 #include "llvm/Support/Error.h"
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace swift {
+
+class SourceFile;
 
 /// The source text of the syntax tree stored as the object \p root by
 /// SwiftSyntaxCAS (format v3, with trivia).
 llvm::Expected<std::string> printSyntaxTree(llvm::cas::ObjectStore &CAS,
                                             llvm::cas::ObjectRef root);
 
-/// A slice's files: their names and source texts, and the names it leaves
-/// out (for the hermetic lookup check).
+/// A file of a slice: its name and source text, and, if the file is one
+/// syntax tree, the tree's root object.
+struct SyntaxCASSliceFile {
+  std::string Name;
+  std::string Text;
+  std::optional<llvm::cas::ObjectRef> Tree;
+};
+
+/// A slice's files, and the names it leaves out (for the hermetic lookup
+/// check).
 struct SyntaxCASSlice {
-  std::vector<std::pair<std::string, std::string>> Files;
+  std::vector<SyntaxCASSliceFile> Files;
   std::string Exclusions;
 };
 
 /// Loads the slice whose root object is \p root.
 ///
-/// The root's data is `fgc.slice.v2`, then, for each file, `file <name>`,
-/// its segments, and `end`, then `exclusions`, one per line. A segment is
-/// either `text <n>` followed by n bytes of text and a newline, or `ref`: the
-/// text of the root's next reference, a syntax tree object (in the module's
-/// own trees, which the slice shares). The last reference's data is the
-/// exclusions.
+/// The root's data is `fgc.slice.v2` or `fgc.slice.v3`, then, for each file,
+/// `file <name>`, its segments, and `end`, then `exclusions`, one per line.
+/// A segment is either `text <n>` followed by n bytes of text and a newline,
+/// or `ref`: the text of the root's next reference, a syntax tree object (in
+/// the module's own trees, which the slice shares). In v3, a file can instead
+/// be one segment, `tree`: the root's next reference is the file's syntax
+/// tree, which ASTGen builds the file from, without parsing it. The last
+/// reference's data is the exclusions.
 llvm::Expected<SyntaxCASSlice> loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS,
                                                    llvm::cas::ObjectRef root);
+
+/// Builds the ExportedSourceFile of \p SF from the syntax tree whose root
+/// object is \p tree, for ASTGen, instead of parsing \p SF. Its text must be
+/// the tree's.
+llvm::Expected<void *> loadSyntaxTreeForASTGen(llvm::cas::ObjectStore &CAS,
+                                               llvm::cas::ObjectRef tree,
+                                               const SourceFile &SF);
 
 } // namespace swift
 

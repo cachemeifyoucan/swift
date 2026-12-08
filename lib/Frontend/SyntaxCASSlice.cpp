@@ -11,8 +11,15 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/Frontend/SyntaxCASSlice.h"
+#include "swift/AST/Module.h"
+#include "swift/AST/SourceFile.h"
+#include "swift/Bridging/ASTGen.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
+
+#define DEBUG_TYPE "fgc-slice"
 
 using namespace swift;
 using llvm::cas::ObjectProxy;
@@ -254,7 +261,8 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
     data = rest;
     return first;
   };
-  if (line() != "fgc.slice.v2")
+  StringRef version = line();
+  if (version != "fgc.slice.v2" && version != "fgc.slice.v3")
     return error("not a slice root object");
   SyntaxCASSlice slice;
   size_t nextRef = 0;
@@ -264,11 +272,27 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
       break;
     if (!next.consume_front("file "))
       return error("expected a file, found '" + next + "'");
-    std::string text;
+    SyntaxCASSliceFile file{next.str(), "", std::nullopt};
+    std::string &text = file.Text;
+    bool first = true;
     while (true) {
       StringRef segment = line();
       if (segment == "end")
         break;
+      if (segment == "tree" && version == "fgc.slice.v3") {
+        // The file is the tree: its only segment.
+        if (!first || nextRef >= object->getNumReferences())
+          return error("a tree that isn't its file's only segment");
+        file.Tree = object->getReference(nextRef++);
+        auto printed = printSyntaxTree(CAS, *file.Tree);
+        if (!printed)
+          return printed.takeError();
+        text = std::move(*printed);
+        if (line() != "end")
+          return error("a tree that isn't its file's only segment");
+        break;
+      }
+      first = false;
       if (segment == "ref") {
         if (nextRef >= object->getNumReferences())
           return error("missing reference");
@@ -285,7 +309,7 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
       text += data.substr(0, size);
       data = data.drop_front(size + 1);
     }
-    slice.Files.emplace_back(next.str(), std::move(text));
+    slice.Files.push_back(std::move(file));
   }
   if (nextRef + 1 != object->getNumReferences())
     return error("the references don't match the segments");
@@ -294,4 +318,74 @@ swift::loadSyntaxCASSlice(llvm::cas::ObjectStore &CAS, ObjectRef root) {
     return exclusions.takeError();
   slice.Exclusions = exclusions->getData().str();
   return slice;
+}
+
+namespace {
+/// The objects of syntax trees, as ASTGen loads them: by handles, indices
+/// into `Refs`, which this assigns as it gives out each object's references.
+struct SyntaxCASObjects {
+  llvm::cas::ObjectStore &CAS;
+  std::vector<ObjectRef> Refs;
+  llvm::DenseMap<ObjectRef, uint64_t> Handles;
+  /// The handles of the references of the object loaded last.
+  std::vector<uint64_t> RefHandles;
+  /// Why loading an object failed.
+  std::string Error;
+
+  explicit SyntaxCASObjects(llvm::cas::ObjectStore &CAS) : CAS(CAS) {}
+
+  uint64_t handle(ObjectRef ref) {
+    auto inserted = Handles.try_emplace(ref, Refs.size());
+    if (inserted.second)
+      Refs.push_back(ref);
+    return inserted.first->second;
+  }
+
+  static bool load(void *context, uint64_t handle,
+                   BridgedSyntaxCASObject *out) {
+    auto &self = *static_cast<SyntaxCASObjects *>(context);
+    if (handle >= self.Refs.size())
+      return false;
+    auto object = self.CAS.getProxy(self.Refs[handle]);
+    if (!object) {
+      self.Error = toString(object.takeError());
+      return false;
+    }
+    self.RefHandles.clear();
+    for (size_t i = 0, e = object->getNumReferences(); i != e; ++i)
+      self.RefHandles.push_back(self.handle(object->getReference(i)));
+    // The data lives as long as the CAS.
+    StringRef data = object->getData();
+    *out = {data.data(), data.size(), self.RefHandles.data(),
+            self.RefHandles.size()};
+    return true;
+  }
+};
+} // end anonymous namespace
+
+llvm::Expected<void *>
+swift::loadSyntaxTreeForASTGen(llvm::cas::ObjectStore &CAS, ObjectRef tree,
+                               const SourceFile &SF) {
+#if SWIFT_BUILD_SWIFT_SYNTAX
+  SyntaxCASObjects objects(CAS);
+  uint64_t root = objects.handle(tree);
+  BridgedStringRef error;
+  void *exported = swift_ASTGen_loadSourceFile(
+      SF.getBuffer(), SF.getParentModule()->getName().str(), SF.getFilename(),
+      &objects, SyntaxCASObjects::load, root, &error);
+  if (exported) {
+    LLVM_DEBUG(llvm::dbgs() << "fgc-slice: built '" << SF.getFilename()
+                            << "' from its syntax tree, "
+                            << objects.Refs.size() << " objects\n");
+    return exported;
+  }
+  std::string message = error.unbridged().str();
+  swift_ASTGen_freeBridgedString(error);
+  if (!objects.Error.empty())
+    message += ": " + objects.Error;
+  return llvm::createStringError(llvm::inconvertibleErrorCode(), message);
+#else
+  return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                 "the compiler is built without swift-syntax");
+#endif
 }

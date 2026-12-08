@@ -68,6 +68,19 @@ void *_Nullable swift_ASTGen_parseSourceFile(BridgedStringRef buffer,
                                              BridgedGeneratedSourceFileKind);
 void swift_ASTGen_destroySourceFile(void *_Nonnull sourceFile);
 
+/// Builds the ExportedSourceFile of `buffer` from the syntax tree whose root
+/// object has the handle `root`, stored by SwiftSyntaxCAS, instead of parsing
+/// `buffer`, which must be the tree's text. `loadObject` gives the object of
+/// a handle, and returns false if it can't. Returns null, and the reason in
+/// `error` (to free with swift_ASTGen_freeBridgedString), if the tree can't
+/// be loaded, isn't a source file, or isn't `buffer`'s.
+void *_Nullable swift_ASTGen_loadSourceFile(
+    BridgedStringRef buffer, BridgedStringRef moduleName,
+    BridgedStringRef filename, void *_Nonnull objects,
+    bool (*_Nonnull loadObject)(void *_Nonnull objects, uint64_t handle,
+                                BridgedSyntaxCASObject *_Nonnull object),
+    uint64_t root, BridgedStringRef *_Nonnull error);
+
 /// Check whether the given source file round-trips correctly. Returns 0 if
 /// round-trip succeeded, non-zero otherwise.
 int swift_ASTGen_roundTripCheck(void *_Nonnull sourceFile);

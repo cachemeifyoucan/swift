@@ -410,6 +410,20 @@ struct BridgedVirtualFile {
 };
 
 //===----------------------------------------------------------------------===//
+// MARK: SyntaxCASObject
+//===----------------------------------------------------------------------===//
+
+/// An object of a syntax tree stored by SwiftSyntaxCAS, as the compiler's CAS
+/// gives it to ASTGen: its data, and the handles of the objects it refers to.
+/// Both stay valid while the CAS is alive.
+struct BridgedSyntaxCASObject {
+  const void *_Nullable Data;
+  size_t Size;
+  const uint64_t *_Nullable Refs;
+  size_t NumRefs;
+};
+
+//===----------------------------------------------------------------------===//
 // MARK: VersionTuple
 //===----------------------------------------------------------------------===//
 

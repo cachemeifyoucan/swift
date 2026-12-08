@@ -53,6 +53,7 @@ add_pure_swift_host_library(swiftASTGen STATIC CXX_INTEROP
   SourceFile.swift
   StableHasher.swift
   Stmts.swift
+  SyntaxCASTree.swift
   TypeAttrs.swift
   Types.swift
   WarningGroupBehaviorConfiguration.swift
@@ -73,6 +74,7 @@ add_pure_swift_host_library(swiftASTGen STATIC CXX_INTEROP
     _CompilerSwiftParser
     _CompilerSwiftParserDiagnostics
     _CompilerSwiftDiagnostics
+    _CompilerSwiftSyntaxCAS
     ${ASTGEN_SARIF_DEPENDENCIES}
     swiftBasicSwift
 )

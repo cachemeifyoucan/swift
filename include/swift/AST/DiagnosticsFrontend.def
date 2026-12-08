@@ -564,6 +564,9 @@ GROUPED_ERROR(error_fgc_slice_input_not_in_slice, CompilationCaching, none,
               "input '%0' isn't a file of the slice", (StringRef))
 GROUPED_ERROR(error_fgc_slice_file_not_input, CompilationCaching, none,
               "the slice's file '%0' isn't an input", (StringRef))
+GROUPED_ERROR(error_fgc_slice_tree_needs_astgen, CompilationCaching, none,
+              "the slice's file '%0' is a syntax tree, which needs "
+              "'-enable-experimental-feature ParserASTGen'", (StringRef))
 ERROR(error_fgc_read_outside_slice, none,
       "the body of '%0' reads %1 (%2:%3), which isn't in its own slice",
       (StringRef, StringRef, StringRef, unsigned))

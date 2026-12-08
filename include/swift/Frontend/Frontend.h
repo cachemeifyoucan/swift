@@ -605,6 +605,9 @@ class CompilerInstance {
   std::shared_ptr<llvm::cas::ActionCache> ResultCache;
   std::optional<llvm::cas::ObjectRef> CompileJobBaseKey;
   std::string CASIDForPCH;
+  /// The files of a slice (`-fgc-slice-root`) that are syntax trees, by path:
+  /// ASTGen builds them from their trees.
+  llvm::StringMap<llvm::cas::ObjectRef> FGCSliceTrees;
 
   SourceManager SourceMgr;
   DiagnosticEngine Diagnostics{SourceMgr};

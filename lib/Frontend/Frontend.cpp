@@ -23,6 +23,7 @@
 #include "swift/AST/DiagnosticsSema.h"
 #include "swift/AST/Module.h"
 #include "swift/AST/ModuleDependencies.h"
+#include "swift/AST/ParseRequests.h"
 #include "swift/AST/PluginLoader.h"
 #include "swift/AST/TypeCheckRequests.h"
 #include "swift/Basic/Assertions.h"
@@ -32,6 +33,7 @@
 #include "swift/Basic/SourceManager.h"
 #include "swift/Basic/Statistic.h"
 #include "swift/Basic/Version.h"
+#include "swift/Bridging/ASTGen.h"
 #include "swift/DependencyScan/ModuleDependencyScanner.h"
 #include "swift/Frontend/CachingUtils.h"
 #include "swift/Frontend/CompileJobCacheKey.h"
@@ -859,10 +861,19 @@ bool CompilerInstance::setUpVirtualFileSystemOverlays() {
     llvm::StringSet<> SlicePaths;
     for (auto &File : Slice->Files) {
       SmallString<128> Path(CASOpts.FGCSliceDirectory);
-      llvm::sys::path::append(Path, File.first);
+      llvm::sys::path::append(Path, File.Name);
       SlicePaths.insert(Path);
       SliceFS->addFile(Path, 0,
-                       llvm::MemoryBuffer::getMemBufferCopy(File.second, Path));
+                       llvm::MemoryBuffer::getMemBufferCopy(File.Text, Path));
+      if (File.Tree) {
+        // ASTGen builds the file from its tree (createSourceFileForMainModule).
+        if (!Invocation.getLangOptions().hasFeature(Feature::ParserASTGen)) {
+          Diagnostics.diagnose(SourceLoc(),
+                               diag::error_fgc_slice_tree_needs_astgen, Path);
+          return true;
+        }
+        FGCSliceTrees.try_emplace(Path, *File.Tree);
+      }
     }
     // The inputs are the slice's files, all of them and only them.
     llvm::StringSet<> InputPaths;
@@ -2038,6 +2049,27 @@ SourceFile *CompilerInstance::createSourceFileForMainModule(
 
   auto *inputFile = new (*Context)
       SourceFile(*mod, fileKind, bufferID, opts, isPrimary);
+
+  // A file of a slice that is a syntax tree: ASTGen builds it from the tree,
+  // without parsing it.
+  auto tree = FGCSliceTrees.find(SourceMgr.getIdentifierForBuffer(bufferID));
+  if (tree != FGCSliceTrees.end()) {
+    auto exported = loadSyntaxTreeForASTGen(*CAS, tree->second, *inputFile);
+    if (!exported) {
+      std::string what = "loading the syntax tree of " + tree->first().str();
+      std::string why = toString(exported.takeError());
+      Context->Diags.diagnose(SourceLoc(), diag::error_cas, what, why);
+    } else {
+      void *exportedFile = *exported;
+      Context->evaluator.cacheOutput(ExportedSourceFileRequest{inputFile},
+                                     std::move(exportedFile));
+#if SWIFT_BUILD_SWIFT_SYNTAX
+      Context->addCleanup([exportedFile] {
+        swift_ASTGen_destroySourceFile(exportedFile);
+      });
+#endif
+    }
+  }
 
   return inputFile;
 }

@@ -60,6 +60,7 @@ set(compiler_swiftsyntax_libs
   _CompilerSwiftBasicFormat
   _CompilerSwiftDiagnostics
   _CompilerSwiftIDEUtils
+  _CompilerSwiftSyntaxCAS
 )
 
 foreach(lib ${compiler_swiftsyntax_libs})
