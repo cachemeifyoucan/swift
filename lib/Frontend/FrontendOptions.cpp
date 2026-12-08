@@ -1064,8 +1064,10 @@ bool FrontendOptions::isActionCompatibleWithInterfaceInput(ActionType action) {
   case ActionType::ScanDependencies:
   case ActionType::PrintVersion:
   case ActionType::PrintArguments:
+  case ActionType::EmitPolyglotAST:
     return true;
   case ActionType::EmitSILGen:
+  case ActionType::EmitSILGenOSSA:
   case ActionType::EmitSIBGen:
   case ActionType::EmitSIL:
   case ActionType::EmitLoweredSIL:

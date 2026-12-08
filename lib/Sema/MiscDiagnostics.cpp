@@ -5852,6 +5852,7 @@ static bool shouldDiagnoseUselessAvailabilityConditions(const SourceFile &sf) {
     return false;
   case SourceFileKind::Library:
   case SourceFileKind::Main:
+  case SourceFileKind::SourceInterface:
     return true;
   }
 
