@@ -29,6 +29,10 @@
 #include <string>
 #include <vector>
 
+namespace llvm::cas {
+class ActionCache;
+}
+
 namespace swift {
 
 class SourceFile;
@@ -124,14 +128,34 @@ struct FGCModuleFile {
   llvm::cas::ObjectRef Tree;
   llvm::cas::ObjectRef Interface;
   bool HasInterface;
+  /// The view of the module the file's compile reads, narrowed to what the
+  /// file can see (`fgc.file.view.v1`), if the root has it.
+  std::optional<llvm::cas::ObjectRef> View;
 };
 
 /// Stores the files' trees and interface trees, from their contents, and
 /// the module root that names them: `fgc.module.v1`, then for each file
-/// `file <path>` and `tree` (one reference) or `tree interface` (two).
+/// `file <path>` and `tree` (one reference) or `tree interface` (two). With
+/// \p views, also each file's view of the module (`tree interface view`,
+/// three), narrowed to what it can see: planned once for the same trees, and
+/// then from \p cache.
 llvm::Expected<llvm::cas::ObjectRef>
 storeFGCModuleRoot(llvm::cas::ObjectStore &CAS,
-                   ArrayRef<std::pair<std::string, std::string>> files);
+                   ArrayRef<std::pair<std::string, std::string>> files,
+                   StringRef moduleName = "", bool views = false,
+                   llvm::cas::ActionCache *cache = nullptr);
+
+/// A file's view of its module: the files it has something of, each a tree
+/// (`Name` is the file's path), and what it is complete for, for the
+/// compiler's lookup check.
+struct FGCFileView {
+  std::vector<SyntaxCASSliceFile> Files;
+  std::string Coverage;
+};
+
+/// The view \p view (`fgc.file.view.v1`).
+llvm::Expected<FGCFileView> loadFGCFileView(llvm::cas::ObjectStore &CAS,
+                                            llvm::cas::ObjectRef view);
 
 /// The files of the module root \p root.
 llvm::Expected<std::vector<FGCModuleFile>>

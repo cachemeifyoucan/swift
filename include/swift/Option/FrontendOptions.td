@@ -1733,6 +1733,10 @@ def scan_dependencies_fgc_module_root: Flag<["-"], "scan-dependencies-fgc-module
   HelpText<"With caching, store the main module's source files as syntax trees "
            "and interface trees in the CAS, and give its compiles the module "
            "root (-fgc-module-root) in place of the files">;
+def scan_dependencies_fgc_file_views: Flag<["-"], "scan-dependencies-fgc-file-views">,
+  HelpText<"With -scan-dependencies-fgc-module-root, also store each file's view "
+           "of the module, narrowed to what the file can see: a compile of one "
+           "primary file reads only its view, and its key covers only that">;
 
 def cas_fs_input_overlay: Flag<["-"], "cas-fs-input-overlay">,
   HelpText<"Read the input files from disk and overlay them on the CAS file "

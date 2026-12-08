@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "HermeticLookup.h"
+#include "swift/AST/HermeticLookupList.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/Decl.h"
 #include "swift/AST/DiagnosticsSema.h"
@@ -37,6 +38,17 @@ static llvm::cl::opt<std::string> HermeticLookupExclusions(
 
 namespace {
 
+/// The list from setLookupList, which takes the place of the option's file.
+std::optional<std::string> &lookupList() {
+  static std::optional<std::string> list;
+  return list;
+}
+
+/// Whether the compile's lookups are checked.
+bool isChecked() {
+  return !HermeticLookupExclusions.empty() || lookupList().has_value();
+}
+
 /// The names whose declarations the slice left out, read once per process.
 ///
 /// Or, with \c coverage, the names whose declarations it has all of: then
@@ -59,17 +71,25 @@ struct Exclusions {
   /// file access.
   static Exclusions *get(const ASTContext &ctx) {
     static Exclusions *exclusions = [&]() -> Exclusions * {
-      if (HermeticLookupExclusions.empty())
+      std::unique_ptr<llvm::MemoryBuffer> file;
+      StringRef contents;
+      if (lookupList()) {
+        contents = *lookupList();
+      } else if (HermeticLookupExclusions.empty()) {
         return nullptr;
-      auto buffer = ctx.SourceMgr.getFileSystem()->getBufferForFile(
-          HermeticLookupExclusions.getValue());
-      if (!buffer)
-        llvm::report_fatal_error(
-            llvm::Twine("cannot read the hermetic lookup exclusions '") +
-            HermeticLookupExclusions.getValue() + "'");
+      } else {
+        auto buffer = ctx.SourceMgr.getFileSystem()->getBufferForFile(
+            HermeticLookupExclusions.getValue());
+        if (!buffer)
+          llvm::report_fatal_error(
+              llvm::Twine("cannot read the hermetic lookup exclusions '") +
+              HermeticLookupExclusions.getValue() + "'");
+        file = std::move(*buffer);
+        contents = file->getBuffer();
+      }
       auto *result = new Exclusions();
       SmallVector<StringRef, 0> lines;
-      (*buffer)->getBuffer().split(lines, '\n', -1, /*KeepEmpty=*/false);
+      contents.split(lines, '\n', -1, /*KeepEmpty=*/false);
       if (!lines.empty() && lines.front() == "coverage") {
         result->coverage = true;
         for (StringRef line : llvm::ArrayRef<StringRef>(lines).drop_front()) {
@@ -155,9 +175,11 @@ bool isInSources(const NominalTypeDecl *nominal) {
 
 } // end anonymous namespace
 
+void hermetic::setLookupList(StringRef list) { lookupList() = list.str(); }
+
 void hermetic::checkUnqualifiedLookup(DeclBaseName name, const DeclContext *DC,
                                       SourceLoc loc) {
-  if (HermeticLookupExclusions.empty() || !DC || !DC->getParentSourceFile())
+  if (!isChecked() || !DC || !DC->getParentSourceFile())
     return;
   auto *exclusions = Exclusions::get(DC->getASTContext());
   if (!exclusions)
@@ -188,7 +210,7 @@ void hermetic::checkUnqualifiedLookup(DeclBaseName name, const DeclContext *DC,
 
 void hermetic::checkMemberLookup(DeclBaseName name,
                                  const NominalTypeDecl *nominal) {
-  if (HermeticLookupExclusions.empty() || !nominal || !isInSources(nominal))
+  if (!isChecked() || !nominal || !isInSources(nominal))
     return;
   auto *exclusions = Exclusions::get(nominal->getASTContext());
   if (!exclusions)

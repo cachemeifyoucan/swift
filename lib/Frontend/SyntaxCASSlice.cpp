@@ -21,6 +21,11 @@
 #include "llvm/Support/Format.h"
 #include "llvm/Support/FormatVariadic.h"
 #include <chrono>
+#include <dlfcn.h>
+#include "llvm/CAS/ActionCache.h"
+#include "llvm/Support/FileSystem.h"
+#include <deque>
+#include <mutex>
 
 #define DEBUG_TYPE "fgc-slice"
 
@@ -440,10 +445,12 @@ void *LoadedSyntaxTree::exportFor(const SourceFile &SF) const {
 namespace {
 /// Stores the objects of syntax trees for ASTGen, by handles, indices into
 /// `Refs`.
+/// Stores objects for ASTGen, which refers to them by handle. Thread-safe.
 struct SyntaxCASObjectSink {
   llvm::cas::ObjectStore &CAS;
-  std::vector<ObjectRef> Refs;
+  std::deque<ObjectRef> Refs;
   std::string Error;
+  std::mutex Mutex;
 
   explicit SyntaxCASObjectSink(llvm::cas::ObjectStore &CAS) : CAS(CAS) {}
 
@@ -451,13 +458,17 @@ struct SyntaxCASObjectSink {
                     const uint64_t *refs, size_t numRefs, uint64_t *handle) {
     auto &self = *static_cast<SyntaxCASObjectSink *>(context);
     SmallVector<ObjectRef, 8> objectRefs;
-    for (size_t i = 0; i != numRefs; ++i) {
-      if (refs[i] >= self.Refs.size())
-        return false;
-      objectRefs.push_back(self.Refs[refs[i]]);
+    {
+      std::lock_guard<std::mutex> lock(self.Mutex);
+      for (size_t i = 0; i != numRefs; ++i) {
+        if (refs[i] >= self.Refs.size())
+          return false;
+        objectRefs.push_back(self.Refs[refs[i]]);
+      }
     }
     auto ref = self.CAS.store(
         objectRefs, ArrayRef<char>(reinterpret_cast<const char *>(data), size));
+    std::lock_guard<std::mutex> lock(self.Mutex);
     if (!ref) {
       self.Error = toString(ref.takeError());
       return false;
@@ -469,9 +480,31 @@ struct SyntaxCASObjectSink {
 };
 } // end anonymous namespace
 
+/// The planner's identity, for caching its views: the library that has it,
+/// and when it was built. (The planner's sources aren't the compiler's: its
+/// version doesn't name them.)
+static std::string plannerIdentity() {
+  static std::string identity = [] {
+    Dl_info info;
+    if (!dladdr(reinterpret_cast<void *>(&swift_ASTGen_storeFGCFileViews),
+                &info) ||
+        !info.dli_fname)
+      return std::string("unknown");
+    llvm::sys::fs::file_status status;
+    std::string result = info.dli_fname;
+    if (!llvm::sys::fs::status(info.dli_fname, status))
+      result += " " + std::to_string(status.getLastModificationTime()
+                                         .time_since_epoch()
+                                         .count());
+    return result;
+  }();
+  return identity;
+}
+
 llvm::Expected<ObjectRef> swift::storeFGCModuleRoot(
     llvm::cas::ObjectStore &CAS,
-    ArrayRef<std::pair<std::string, std::string>> files) {
+    ArrayRef<std::pair<std::string, std::string>> files, StringRef moduleName,
+    bool views, llvm::cas::ActionCache *cache) {
 #if SWIFT_BUILD_SWIFT_SYNTAX
   struct Stored {
     std::optional<ObjectRef> Tree, Interface;
@@ -502,8 +535,20 @@ llvm::Expected<ObjectRef> swift::storeFGCModuleRoot(
     }
     pool.wait();
   }
-  std::string data = "fgc.module.v1\n";
-  SmallVector<ObjectRef> refs;
+  // The root of the files' trees and interfaces.
+  auto storeRoot = [&](ArrayRef<ObjectRef> fileViews) -> llvm::Expected<ObjectRef> {
+    std::string data = "fgc.module.v1\n";
+    SmallVector<ObjectRef> refs;
+    for (size_t i = 0, e = files.size(); i != e; ++i) {
+      data += "file " + files[i].first + "\ntree interface" +
+              (fileViews.empty() ? "" : " view") + "\n";
+      refs.push_back(*stored[i].Tree);
+      refs.push_back(*stored[i].Interface);
+      if (!fileViews.empty())
+        refs.push_back(fileViews[i]);
+    }
+    return CAS.store(refs, ArrayRef<char>(data.data(), data.size()));
+  };
   for (size_t i = 0, e = files.size(); i != e; ++i) {
     if (!stored[i].Error.empty())
       return llvm::createStringError(llvm::inconvertibleErrorCode(),
@@ -515,11 +560,66 @@ llvm::Expected<ObjectRef> swift::storeFGCModuleRoot(
           llvm::inconvertibleErrorCode(),
           files[i].first + " has top-level code, which a module root can't "
                            "give an interface");
-    data += "file " + files[i].first + "\ntree interface\n";
-    refs.push_back(*stored[i].Tree);
-    refs.push_back(*stored[i].Interface);
   }
-  return CAS.store(refs, ArrayRef<char>(data.data(), data.size()));
+  auto plain = storeRoot({});
+  if (!plain || !views)
+    return plain;
+
+  // Each file's view, narrowed to what it can see: planned from all the
+  // files at once, and cached by their trees (the root without views) and
+  // the planner, this library.
+  std::string keyData = "fgc.file.views.key.v1\n" + plannerIdentity() +
+                        "\nmodule " + moduleName.str() + "\n";
+  auto key = CAS.store({*plain}, ArrayRef<char>(keyData.data(), keyData.size()));
+  if (!key)
+    return key.takeError();
+  if (cache) {
+    auto cached = cache->get(CAS.getID(*key));
+    if (!cached)
+      return cached.takeError();
+    if (*cached) {
+      if (auto list = CAS.getReference(**cached)) {
+        if (auto proxy = CAS.getProxy(*list)) {
+          SmallVector<ObjectRef> fileViews;
+          for (size_t i = 0, e = proxy->getNumReferences(); i != e; ++i)
+            fileViews.push_back(proxy->getReference(i));
+          if (fileViews.size() == files.size())
+            return storeRoot(fileViews);
+        } else {
+          llvm::consumeError(proxy.takeError());
+        }
+      }
+    }
+  }
+  std::vector<BridgedStringRef> paths, buffers;
+  for (auto &file : files) {
+    paths.push_back(BridgedStringRef(file.first));
+    buffers.push_back(BridgedStringRef(file.second));
+  }
+  SyntaxCASObjectSink sink(CAS);
+  std::vector<uint64_t> handles(files.size());
+  if (!swift_ASTGen_storeFGCFileViews(BridgedStringRef(moduleName),
+                                      paths.data(), buffers.data(),
+                                      files.size(), &sink,
+                                      SyntaxCASObjectSink::store,
+                                      handles.data()))
+    return llvm::createStringError(
+        llvm::inconvertibleErrorCode(),
+        "planning the views of the module's files" +
+            (sink.Error.empty() ? "" : ": " + sink.Error));
+  SmallVector<ObjectRef> fileViews;
+  for (uint64_t handle : handles)
+    fileViews.push_back(sink.Refs[handle]);
+  if (cache) {
+    std::string listData = "fgc.file.views.v1\n";
+    auto list =
+        CAS.store(fileViews, ArrayRef<char>(listData.data(), listData.size()));
+    if (!list)
+      return list.takeError();
+    if (auto error = cache->put(CAS.getID(*key), CAS.getID(*list)))
+      return std::move(error);
+  }
+  return storeRoot(fileViews);
 #else
   return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                  "the compiler is built without swift-syntax");
@@ -550,17 +650,82 @@ swift::loadFGCModuleRoot(llvm::cas::ObjectStore &CAS, ObjectRef root) {
     if (!path.consume_front("file "))
       return error("expected a file, found '" + path + "'");
     StringRef kinds = line();
-    bool hasInterface = kinds == "tree interface";
+    bool hasView = kinds == "tree interface view";
+    bool hasInterface = hasView || kinds == "tree interface";
     if (!hasInterface && kinds != "tree")
       return error("bad trees '" + kinds + "'");
-    if (nextRef + (hasInterface ? 2 : 1) > object->getNumReferences())
+    if (nextRef + (hasView ? 3 : hasInterface ? 2 : 1) >
+        object->getNumReferences())
       return error("missing reference");
     ObjectRef tree = object->getReference(nextRef++);
     ObjectRef interface =
         hasInterface ? object->getReference(nextRef++) : tree;
-    files.push_back({path.str(), tree, interface, hasInterface});
+    std::optional<ObjectRef> view;
+    if (hasView)
+      view = object->getReference(nextRef++);
+    files.push_back({path.str(), tree, interface, hasInterface, view});
   }
   return files;
+}
+
+llvm::Expected<FGCFileView>
+swift::loadFGCFileView(llvm::cas::ObjectStore &CAS, ObjectRef view) {
+  auto object = CAS.getProxy(view);
+  if (!object)
+    return object.takeError();
+  auto error = [](const Twine &what) {
+    return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                   "malformed file view: " + what);
+  };
+  StringRef data = object->getData();
+  auto line = [&]() -> StringRef {
+    auto [first, rest] = data.split('\n');
+    data = rest;
+    return first;
+  };
+  if (line() != "fgc.file.view.v1")
+    return error("not a file view object");
+  FGCFileView result;
+  size_t nextRef = 0;
+  while (true) {
+    StringRef next = line();
+    if (next == "coverage")
+      break;
+    if (!next.consume_front("file "))
+      return error("expected a file, found '" + next + "'");
+    SyntaxCASSliceFile file{next.str(), "", std::nullopt};
+    if (line() != "tree" || nextRef >= object->getNumReferences())
+      return error("a file without its tree");
+    file.Tree = object->getReference(nextRef++);
+    next = line();
+    if (next.consume_front("lines ")) {
+      while (!next.empty()) {
+        StringRef offset, lineNumber;
+        std::tie(offset, next) = next.split(' ');
+        std::tie(lineNumber, next) = next.split(' ');
+        unsigned o, l;
+        if (offset.getAsInteger(10, o) || lineNumber.getAsInteger(10, l) ||
+            l == 0 || (!file.Lines.empty() && o <= file.Lines.back().first))
+          return error("bad line table");
+        file.Lines.emplace_back(o, l);
+      }
+      next = line();
+    }
+    if (next == "interface") {
+      file.IsInterface = true;
+      next = line();
+    }
+    if (next != "end")
+      return error("expected 'end', found '" + next + "'");
+    result.Files.push_back(std::move(file));
+  }
+  if (nextRef + 1 != object->getNumReferences())
+    return error("expected the coverage, last");
+  auto coverage = CAS.getProxy(object->getReference(nextRef));
+  if (!coverage)
+    return coverage.takeError();
+  result.Coverage = coverage->getData().str();
+  return result;
 }
 
 llvm::Expected<ObjectRef>

@@ -937,7 +937,9 @@ static bool ParseCASArgs(CASOptions &Opts, ArgList &Args,
     }
     Opts.FGCModuleRoot = A->getValue();
   }
-  Opts.ScanFGCModuleRoot = Args.hasArg(OPT_scan_dependencies_fgc_module_root);
+  Opts.ScanFGCModuleRoot = Args.hasArg(OPT_scan_dependencies_fgc_module_root) ||
+                           Args.hasArg(OPT_scan_dependencies_fgc_file_views);
+  Opts.ScanFGCFileViews = Args.hasArg(OPT_scan_dependencies_fgc_file_views);
 
   for (const auto &Mapping : FrontendOpts.CacheReplayPrefixMap)
     Opts.ScannerMappedPrefixes.push_back(Mapping.first);

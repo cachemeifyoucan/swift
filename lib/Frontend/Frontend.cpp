@@ -19,6 +19,7 @@
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/AvailabilityDomain.h"
 #include "swift/AST/AvailabilityScope.h"
+#include "swift/AST/HermeticLookupList.h"
 #include "swift/AST/DiagnosticsFrontend.h"
 #include "swift/AST/DiagnosticsSema.h"
 #include "swift/AST/Module.h"
@@ -2129,9 +2130,63 @@ bool CompilerInstance::loadFGCModuleRootFiles() {
       Primaries.empty() && (Action == FrontendOptions::ActionType::EmitModuleOnly ||
                             Action == FrontendOptions::ActionType::Typecheck);
 
+  // A compile of one primary file whose root has the file's view reads only
+  // the view: the file's tree, and of the other files, the declarations it
+  // can see, with what it's complete for, which the lookup check checks.
+  // (With more primary files, each one's view would be checked against the
+  // others' too: those compiles read every interface.)
+  std::optional<FGCFileView> FileView;
+  std::optional<llvm::cas::ObjectRef> FileViewRef;
+  if (Primaries.size() == 1) {
+    auto &Primary = (*Files)[Index[Primaries.begin()->getKey()]];
+    if (Primary.View) {
+      auto Loaded = loadFGCFileView(*CAS, *Primary.View);
+      if (!Loaded)
+        return reportError("loading the view of " + Primary.Path,
+                           Loaded.takeError());
+      FileView = std::move(*Loaded);
+      FileViewRef = Primary.View;
+    }
+  }
+
   llvm::IntrusiveRefCntPtr<llvm::vfs::InMemoryFileSystem> RootFS =
       new llvm::vfs::InMemoryFileSystem();
+  if (FileView) {
+    llvm::StringMap<size_t> InView;
+    for (size_t i = 0, e = FileView->Files.size(); i != e; ++i)
+      InView[FileView->Files[i].Name] = i;
+    for (auto &File : *Files) {
+      auto Found = InView.find(File.Path);
+      // A file the view has nothing of is empty.
+      if (Found == InView.end()) {
+        RootFS->addFile(File.Path, 0,
+                        llvm::MemoryBuffer::getMemBufferCopy("", File.Path));
+        continue;
+      }
+      auto &ViewFile = FileView->Files[Found->second];
+      std::string Text;
+      auto Loaded = loadSyntaxTree(*CAS, *ViewFile.Tree, Text);
+      if (!Loaded)
+        return reportError("loading the syntax tree of " + File.Path,
+                           Loaded.takeError());
+      if (!ViewFile.Lines.empty() && ViewFile.Lines.back().first > Text.size())
+        return reportError(
+            "loading the syntax tree of " + File.Path,
+            llvm::createStringError(
+                llvm::inconvertibleErrorCode(),
+                "its line table is past the end of its text"));
+      RootFS->addFile(File.Path, 0,
+                      llvm::MemoryBuffer::getMemBufferCopy(Text, File.Path));
+      FGCSliceTrees.try_emplace(
+          File.Path, LoadedSliceTree{std::move(*Loaded),
+                                     std::move(ViewFile.Lines),
+                                     ViewFile.IsInterface});
+    }
+    hermetic::setLookupList(FileView->Coverage);
+  }
   for (auto &File : *Files) {
+    if (FileView)
+      break;
     bool AsInterface =
         Primaries.empty() ? InterfacesOnly : !Primaries.contains(File.Path);
     std::string Text;
@@ -2163,6 +2218,8 @@ bool CompilerInstance::loadFGCModuleRootFiles() {
   for (const auto &Input : Inputs.getAllInputs()) {
     if (ModuleView) {
       Views.push_back(ModuleView);
+    } else if (FileViewRef && Input.isPrimary()) {
+      Views.push_back(FileViewRef);
     } else if (Input.isPrimary()) {
       auto View = storeFGCModuleView(*CAS, *Files, Index[Input.getFileName()]);
       if (!View)

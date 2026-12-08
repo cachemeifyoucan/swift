@@ -505,7 +505,11 @@ private:
       files.emplace_back(scanner.remapPath(file),
                          (*buffer)->getBuffer().str());
     }
-    auto root = storeFGCModuleRoot(scanner.getCAS(), files);
+    const auto &invocation = instance.getInvocation();
+    auto root = storeFGCModuleRoot(scanner.getCAS(), files,
+                                   invocation.getModuleName(),
+                                   invocation.getCASOptions().ScanFGCFileViews,
+                                   &instance.getActionCache());
     if (!root) {
       instance.getDiags().diagnose(SourceLoc(), diag::error_cas,
                                    "storing the module root",

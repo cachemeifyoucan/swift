@@ -88,6 +88,10 @@ public:
   /// gives its compiles a module root (-fgc-module-root).
   bool ScanFGCModuleRoot = false;
 
+  /// With \c ScanFGCModuleRoot, also store each file's view of the module,
+  /// narrowed to what it can see.
+  bool ScanFGCFileViews = false;
+
   /// Path prefixes that the dependency scanner substituted into this
   /// invocation, i.e. the `<prefix>` arguments of `-cache-replay-prefix-map`.
   /// Paths under these prefixes are not the original paths on disk.
