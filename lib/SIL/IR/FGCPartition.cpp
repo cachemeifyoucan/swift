@@ -13,6 +13,7 @@
 #include "swift/SIL/FGCPartition.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/Decl.h"
+#include "swift/AST/FGCHooks.h"
 #include "swift/AST/DiagnosticsFrontend.h"
 #include "swift/AST/FileUnit.h"
 #include "swift/Basic/SourceManager.h"
@@ -90,6 +91,15 @@ const llvm::StringSet<> *fgc::unitsToEmit(ASTContext &ctx) {
   static UnitList list;
   return list.get(ctx, EmitUnitsPath);
 }
+
+/// The AST's question, whether a body in a secondary file is a unit to emit
+/// (so not skipped).
+static bool isEmittedUnit(const AbstractFunctionDecl *AFD) {
+  auto *units = fgc::unitsToEmit(AFD->getASTContext());
+  return units && units->contains(fgc::unitName(AFD));
+}
+static const bool RegisteredEmittedUnitHook =
+    (fgc::isEmittedUnitHook = isEmittedUnit, true);
 
 const llvm::StringSet<> *fgc::unitsToExclude(ASTContext &ctx) {
   static UnitList list;

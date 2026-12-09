@@ -15,6 +15,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "swift/AST/Decl.h"
+#include "swift/AST/FGCHooks.h"
 #include "swift/AST/ASTContext.h"
 #include "swift/AST/ASTMangler.h"
 #include "swift/AST/ASTPrinter.h"
@@ -11654,7 +11655,8 @@ static bool isInSecondaryFile(const AbstractFunctionDecl *AFD) {
 
   switch (SF->Kind) {
   case SourceFileKind::Main:
-  case SourceFileKind::Library: {
+  case SourceFileKind::Library:
+  case SourceFileKind::SourceInterface: {
     auto *M = SF->getParentModule();
     return M->isMainModule() && !M->getPrimarySourceFiles().empty();
   }
@@ -11680,6 +11682,8 @@ static bool isInSecondaryFile(const AbstractFunctionDecl *AFD) {
 /// Some bodies cannot be skipped, even when they otherwise meet the criteria,
 /// because typechecking them has essential side-effects that are required for
 /// correctness of the AST.
+bool (*fgc::isEmittedUnitHook)(const AbstractFunctionDecl *) = nullptr;
+
 bool IsFunctionBodySkippedRequest::evaluate(
     Evaluator &evaluator, const AbstractFunctionDecl *afd) const {
   // Functions that have been synthesized for clang modules will be serialized
@@ -11689,6 +11693,9 @@ bool IsFunctionBodySkippedRequest::evaluate(
     return false;
 
   bool inSecondary = isInSecondaryFile(afd);
+  // A unit a partition emits, from whichever file it's in.
+  if (inSecondary && fgc::isEmittedUnitHook && fgc::isEmittedUnitHook(afd))
+    inSecondary = false;
   if (auto *fd = dyn_cast<FuncDecl>(afd)) {
     // HACK: Top-level functions in script-mode files can capture top-level
     // vars, so they need to be type-checked to get their captures correct. Once
